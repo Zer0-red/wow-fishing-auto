@@ -10,7 +10,7 @@ sound and loots the fish. So this script only has to **press F when the splash
 happens**:
 
 1. press **F** (the addon casts)
-2. listen to the game audio for the splash
+2. detect the splash in the game audio (on Windows, by matching reference clips)
 3. wait a random 0.1–0.8 s, then press **F** (the addon reels in and loots)
 4. no splash before the cast runs out? Nothing bit, so recast
 5. take a random break now and then, and stop after a set time (both optional)
@@ -25,14 +25,17 @@ on top of the game:
 
 ## What it does *not* do
 It never reads or writes game memory, never injects anything into the game,
-never reads the screen and never uses the network. It only:
-- records your speaker output (the same sound you hear),
+and never reads the screen. On Windows, the default reference set is downloaded
+from GitHub on first use and cached locally. During fishing the app only:
+- listens to the WoW process on Windows or the selected output device on Linux and macOS,
 - presses one key, as if you typed it, and
 - on Windows, checks the title of the active window (the text in its title
   bar) so it only presses keys while WoW is in front.
 
-It uses Python's standard library plus `numpy` (audio maths), `soundcard`
-(speaker recording) and `pynput` (key presses and the F8/F10 hotkeys).
+It uses Python's standard library, `numpy` for audio processing, and `pynput`
+for key presses and hotkeys. Linux and macOS use `soundcard` for speaker output.
+The Windows process-audio backend and the log-mel fingerprint scorer are
+adapted from [wow-fishing-forever](https://github.com/rsamf/wow-fishing-forever/tree/b1b88a35c9d2446806e1c8e2bbce3db85844f1c2/src/wowfish/audio).
 
 ## Setup
 
@@ -49,10 +52,17 @@ pip install -r requirements.txt
 ```
 python fish.py
 ```
-Review your settings and press **Start fishing**. If a value needs attention,
-the app highlights the field and explains what to enter. After audio initializes,
-you have 3 seconds to click into WoW. **F8** pauses or resumes, **F10** stops,
-and **Settings** returns to the form. Settings are saved to `settings.json`.
+On Windows, the four splash clips from
+[wow-fishing-forever](https://github.com/rsamf/wow-fishing-forever/tree/b1b88a35c9d2446806e1c8e2bbce3db85844f1c2/src/wowfish/assets/clips)
+are selected by default. The first start downloads them to the local
+`.splash-clips` cache. Later starts use the cached copies. **Choose WAV…**
+can override the set with your own 16-bit PCM WAV, and **Use originals**
+restores the default. You can use a local WAV if GitHub is unavailable.
+
+Review your settings and press **Start fishing**. Click into WoW when prompted
+so the app can select and verify its process before opening the recorder. **F8**
+pauses or resumes, **F10** stops, and **Settings** returns to the form. Settings
+are saved to `settings.json`.
 
 | setting | default | what it does |
 |---|---|---|
@@ -66,8 +76,9 @@ and **Settings** returns to the form. Settings are saved to `settings.json`.
 | After a bite | 1.2 to 2 s | random wait while the addon loots |
 | Before recasting | 0.2 to 0.6 s | random pause before each new cast |
 | No-bite timeout | 22 s | no splash by then means no fish, so recast |
-| Sensitivity | 4× | how much louder than the background a splash must be |
-| Ignore sounds below | 0.02 | ignore anything quieter than this |
+| Match threshold (Windows) | 0.66 | similarity required to count a splash. Higher values require a closer match |
+| Sensitivity (Linux/macOS) | 4× | how much louder than the background a splash must be |
+| Ignore sounds below (Linux/macOS) | 0.02 | ignore anything quieter than this |
 
 ### Safety
 - **Window focus (Windows):** before each key press, the script checks that
@@ -75,24 +86,28 @@ and **Settings** returns to the form. Settings are saved to `settings.json`.
   on Windows. The script waits before casting if the title doesn't match and
   resumes when it matches again. It skips reeling if the title doesn't match
   at that point. On Linux and macOS, keep the game focused yourself.
-- **Other sounds:** it listens to everything your PC plays, so a loud
-  notification can look like a splash. The detector requires two consecutive
-  loud audio blocks. A short sound that spans both blocks can still count.
-  **Bites** counts audio detections.
+- **Windows audio:** the recorder captures only the verified WoW process and
+  its child processes. If it cannot open that stream, the session stops with
+  an error. Reopen the session if you restart WoW. A similar in-game sound can
+  still count as a match. **Bites** counts audio detections.
+- **Linux and macOS audio:** the volume detector still listens to the selected
+  output device, so other apps on that device can trigger detections.
 - **Audio problems:** the session stops and shows an error when the output
   device fails or the recorder stops responding. F10 can stop the session
   while it is waiting for audio. Start a new session to retry.
 
 Other modes:
-- `python fish.py --calibrate` prints live audio levels and marks each detected
-  splash. Use it to check the sensitivity for your fishing spot.
+- `python fish.py --calibrate` prints live audio levels without pressing keys.
+  On Windows, it shows the best match score across the active references.
 - `python fish.py --cli` runs without the window, using the saved settings.
 
-**Tuning:** if it misses bites, lower the sensitivity (try 3). If it presses F
-too early, raise it.
+On Windows, see the live match scores in calibration mode. Lower the match
+threshold to accept weaker matches or raise it if similar sounds trigger it.
+On Linux and macOS, the Sensitivity field controls the volume threshold.
 
 ## Platforms
-- **Windows**: uses SoundCard's WASAPI loopback. The game must play through the selected output device.
+- **Windows**: requires build **20348 or newer** for process-level WASAPI capture.
+  Windows 11 supports this API. Most Windows 10 desktop builds predate it.
 - **Linux**: works with PulseAudio or PipeWire. You may need `python3-tk`.
 - **macOS**: there's no system loopback, so you need a virtual audio device
   such as BlackHole.
