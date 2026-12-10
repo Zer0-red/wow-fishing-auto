@@ -421,7 +421,7 @@ def run_gui():
 
     settings = ttk.Frame(root, padding=14)
     settings.columnconfigure(0, weight=1)
-    ttk.Label(settings, text="Fishing settings", style="Title.TLabel").grid(row=0, sticky="w", pady=(0, 9))
+    ttk.Label(settings, text="Audio settings", style="Title.TLabel").grid(row=0, sticky="w", pady=(0, 9))
 
     settings_grid = ttk.Frame(settings)
     settings_grid.grid(row=1, sticky="ew")
