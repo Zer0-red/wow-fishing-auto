@@ -25,8 +25,10 @@ window that stays on top of the game:
 ## What it does *not* do
 It never reads or writes game memory, never injects anything into the game,
 never reads the screen and never uses the network. It only:
-- records your speaker output (the same sound you hear), and
-- presses one key, as if you typed it.
+- records your speaker output (the same sound you hear),
+- presses one key, as if you typed it, and
+- on Windows, checks the title of the active window (the text in its title
+  bar) so it only presses keys while WoW is in front.
 
 It uses Python's standard library plus `numpy` (audio maths), `soundcard`
 (speaker recording) and `pynput` (key presses and the F8/F10 hotkeys).
@@ -55,6 +57,7 @@ be the focused window while it runs. Settings are saved to `settings.json`.
 |---|---|---|
 | Fishing key | `f` | key to press (`f`, `space`, `f5`, ...) |
 | Stop after | 0 (never) | stop after this many minutes of fishing |
+| Only press keys in | `World of Warcraft` | title of the game window; keys are only sent while it's the active window |
 | Take breaks | off | take a random break now and then |
 | Break every | 20 to 40 min | random time between breaks |
 | Break length | 1 to 5 min | random length of each break |
@@ -64,6 +67,20 @@ be the focused window while it runs. Settings are saved to `settings.json`.
 | No bite, recast after | 22 s | no splash by then means no fish, so recast |
 | Sensitivity | 4× | how much louder than the background a splash must be |
 | Ignore sounds below | 0.02 | ignore anything quieter than this |
+
+### Safety
+- **Alt-Tab safe (Windows):** keys are only sent while the window named in
+  "Only press keys in" is active. Tab out and it waits, showing "click into
+  World of Warcraft"; tab back in and it carries on. A bite that comes while
+  you're tabbed out is skipped instead of typing F into another app. (On Linux
+  and macOS the check isn't available, so keep the game focused.)
+- **Other sounds:** it listens to everything your PC plays, so a loud
+  notification can look like a splash. Short pings (under 0.1 s) are ignored,
+  but it's best to mute Discord/Windows notification sounds while fishing. The
+  counter says **Bites** (splashes heard), not fish caught, since the script
+  can't see the loot.
+- **Audio problems:** if the audio device stops working it stops and shows the
+  error. If audio freezes, the status says "Audio isn't responding".
 
 Other modes:
 - `python fish.py --calibrate` prints live audio levels and marks each detected

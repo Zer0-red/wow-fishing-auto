@@ -36,6 +36,7 @@ SETTINGS_FILE = Path(__file__).with_name("settings.json")
 DEFAULTS = {
     "key": "f",
     "device": "",
+    "game_window": "World of Warcraft",  # only press keys while this is the active window
     # timing (seconds)
     "reaction_min": 0.1, "reaction_max": 0.8,   # splash -> press F
     "recast_min": 0.2, "recast_max": 0.6,       # pause before the next cast
@@ -100,6 +101,30 @@ def parse_key(name):
         raise ValueError(f"Unknown key: {name!r}")
 
 
+def active_window_title():
+    """Title of the window that has keyboard focus, or None if unknown.
+
+    Uses the normal Windows calls every taskbar tool uses. It only reads the
+    window's title bar text, nothing inside the game."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    user32 = ctypes.windll.user32
+    hwnd = user32.GetForegroundWindow()
+    length = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buf, length + 1)
+    return buf.value
+
+
+def game_focused(cfg):
+    """True if the game is the active window (always True where we can't tell)."""
+    title = active_window_title()
+    if title is None or not cfg.get("game_window"):
+        return True
+    return title.strip().lower() == cfg["game_window"].strip().lower()
+
+
 def press(key):
     """Press and release with a small, slightly random hold time."""
     kb.press(key)
@@ -137,19 +162,24 @@ class SplashDetector:
     block is compared against the median of the last ~1.5 s.
     """
 
-    def __init__(self, ratio, min_level, history_sec=1.5):
+    def __init__(self, ratio, min_level, history_sec=1.5, min_blocks=2):
         self.ratio = ratio
         self.min_level = min_level
+        self.min_blocks = min_blocks  # loud for >= 100 ms, so short clicks/pings don't count
+        self.streak = 0
         self.history = deque(maxlen=max(5, int(history_sec / CHUNK_SEC)))
 
     def feed(self, level):
-        hit = False
+        loud = False
         if len(self.history) >= self.history.maxlen // 2:
             baseline = float(np.median(self.history))
-            hit = level > self.min_level and level > baseline * self.ratio
-        if not hit:
+            loud = level > self.min_level and level > baseline * self.ratio
+        if loud:
+            self.streak += 1
+        else:
+            self.streak = 0
             self.history.append(level)
-        return hit
+        return self.streak >= self.min_blocks
 
 
 # --------------------------------------------------------------------------- #
@@ -169,6 +199,7 @@ class Fisher:
         self.elapsed = 0.0          # fishing time, not counting pauses
         self.next_break = None      # in `elapsed` seconds
         self.break_ends = None      # wall clock, while on a break
+        self.listening_since = None  # wall clock of the last audio read while listening
 
     # -- control ------------------------------------------------------------
     @property
@@ -209,6 +240,15 @@ class Fisher:
             self.status = "Paused (F8 to resume)"
             time.sleep(0.1)
 
+    def _wait_for_game(self):
+        """Hold until the game is the active window. Returns False if stopped/paused."""
+        while not game_focused(self.cfg):
+            if self.stopping or self.paused:
+                return False
+            self.status = f"Waiting: click into {self.cfg['game_window']} to continue"
+            time.sleep(0.2)
+        return not (self.stopping or self.paused)
+
     def _schedule_break(self):
         c = self.cfg
         self.next_break = self.elapsed + between(c["break_every_min"], c["break_every_max"]) * 60
@@ -226,11 +266,17 @@ class Fisher:
     # -- main loop ----------------------------------------------------------
     def _run(self, delay):
         try:
-            key = parse_key(self.cfg["key"])
-            name, mic = open_loopback(self.cfg["device"])
-        except Exception as e:  # bad key / no audio device
-            self.status = f"Error: {e}"
-            return
+            self._loop(delay)
+            self.status = "Time limit reached" if self.status == "Time limit reached" else "Stopped"
+        except Exception as e:  # audio device gone, driver error, ...
+            self.status = f"Stopped, error: {e}"
+        finally:
+            self.listening_since = None
+            self.level = 0.0
+
+    def _loop(self, delay):
+        key = parse_key(self.cfg["key"])
+        name, mic = open_loopback(self.cfg["device"])
 
         end = time.time() + delay
         while time.time() < end and not self.stopping:
@@ -257,7 +303,10 @@ class Fisher:
             else:
                 self.next_break = None
 
-            # 1. cast. Open the recorder fresh so no stale audio is buffered.
+            # 1. cast, only if the game is the active window.
+            #    Open the recorder fresh so no stale audio is buffered.
+            if not self._wait_for_game():
+                continue
             press(key)
             self.casts += 1
             t_cast = time.time()
@@ -269,6 +318,7 @@ class Fisher:
                 while time.time() - t_cast < c["timeout"]:
                     if self.stopping or self.paused:
                         break
+                    self.listening_since = time.time()
                     self.level = rms(rec.record(numframes=frames))
                     if time.time() - t_cast < c["settle"]:
                         continue  # ignore the cast sound and bobber plop
@@ -276,6 +326,7 @@ class Fisher:
                     if det.feed(self.level):
                         caught = True
                         break
+            self.listening_since = None
             self.elapsed += time.time() - t_cast
             self.level = 0.0
             if self.stopping or self.paused:
@@ -287,6 +338,8 @@ class Fisher:
                 self.status = "Splash! Reeling in"
                 if not self._tick(between(c["reaction_min"], c["reaction_max"])):
                     continue
+                if not game_focused(c):
+                    continue  # you tabbed out: don't type F into another app
                 press(key)
                 if not self._tick(between(c["loot_min"], c["loot_max"])):
                     continue
@@ -295,8 +348,6 @@ class Fisher:
                 self.status = "No bite, recasting"
 
             self._tick(between(c["recast_min"], c["recast_max"]))
-
-        self.status = f"Stopped ({self.status})" if self.status == "Time limit reached" else "Stopped"
 
 
 # --------------------------------------------------------------------------- #
@@ -375,7 +426,7 @@ def run_gui():
         ttk.Label(parent, text=unit, style="Muted.TLabel").grid(row=r, column=col, sticky="w", padx=(6, 0))
 
     settings = ttk.Frame(root, padding=18)
-    ttk.Label(settings, text="wow-fishing-auto", style="Title.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
+    ttk.Label(settings, text="Settings", style="Title.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
     ttk.Label(settings, text="Presses your Forever Fishing key when the splash happens.",
               style="Sub.TLabel").grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 12))
 
@@ -390,6 +441,9 @@ def run_gui():
     key_var = tk.StringVar(value=cfg["key"])
     ttk.Entry(s, textvariable=key_var, width=7, justify="center").grid(row=1, column=1)
     row(s, 2, "Stop after", "max_minutes", "min  (0 = never)")
+    ttk.Label(s, text="Only press keys in", style="Card.TLabel").grid(row=3, column=0, sticky="w", pady=3)
+    win_var = tk.StringVar(value=cfg["game_window"])
+    ttk.Entry(s, textvariable=win_var, width=22).grid(row=3, column=1, columnspan=4, sticky="w")
 
     b = card(left, "Breaks")
     b.pack(fill="x", pady=(10, 0))
@@ -458,7 +512,7 @@ def run_gui():
             error_var.set("Check the red fields: " + problems[0])
             return False
         error_var.set("")
-        cfg.update(values, key=key, breaks=brk_var.get())
+        cfg.update(values, key=key, breaks=brk_var.get(), game_window=win_var.get().strip())
         save_settings(cfg)
         return True
 
@@ -473,7 +527,7 @@ def run_gui():
     stats = ttk.Frame(run, style="Card.TFrame", padding=(12, 8))
     stats.grid(row=1, column=0, columnspan=4, sticky="we", pady=10)
     stat_vars = {}
-    for i, name in enumerate(("Casts", "Fish", "No bite", "Time")):
+    for i, name in enumerate(("Casts", "Bites", "No bite", "Time")):
         stat_vars[name] = tk.StringVar(value="0")
         ttk.Label(stats, textvariable=stat_vars[name], style="Stat.TLabel").grid(row=0, column=i, padx=14)
         ttk.Label(stats, text=name, style="Muted.TLabel").grid(row=1, column=i, padx=14)
@@ -521,7 +575,12 @@ def run_gui():
 
     def refresh():
         if run.winfo_ismapped():
-            status_var.set(bot.status)
+            status = bot.status
+            if bot.running and bot.stopping:
+                status = "Stopping..."
+            elif bot.listening_since and time.time() - bot.listening_since > 2:
+                status = "Audio isn't responding..."
+            status_var.set(status)
             if not bot.running:
                 pause_btn.configure(text="Start  (F8)")
                 dot.configure(fg=MUTED)
@@ -532,7 +591,7 @@ def run_gui():
                 pause_btn.configure(text="Pause  (F8)")
                 dot.configure(fg=GOOD)
             stat_vars["Casts"].set(bot.casts)
-            stat_vars["Fish"].set(bot.bites)
+            stat_vars["Bites"].set(bot.bites)
             stat_vars["No bite"].set(bot.misses)
             stat_vars["Time"].set(fmt_time(bot.elapsed))
             info = []
@@ -582,12 +641,12 @@ def run_cli():
         while not bot.running:
             time.sleep(0.1)
         while bot.running:
-            print(f"\r{bot.status:<45} casts {bot.casts}  fish {bot.bites}  "
+            print(f"\r{bot.status:<45} casts {bot.casts}  bites {bot.bites}  "
                   f"no bite {bot.misses}  {fmt_time(bot.elapsed)}   ", end="", flush=True)
             time.sleep(0.25)
     except KeyboardInterrupt:
         bot.stop()
-    print(f"\nDone. {bot.casts} casts, {bot.bites} fish.")
+    print(f"\nDone. {bot.casts} casts, {bot.bites} bites.")
 
 
 def calibrate():
