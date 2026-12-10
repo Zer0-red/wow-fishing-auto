@@ -61,12 +61,13 @@ restores the default. You can use a local WAV if GitHub is unavailable.
 
 Review your settings and press **Start fishing**. Click into WoW when prompted
 so the app can select and verify its process before opening the recorder. **F8**
-pauses or resumes, **F10** stops, and **Settings** returns to the form. Settings
+pauses or resumes, **F9** retries if the cast did not go out, **F10** stops,
+and **Settings** returns to the form. Settings
 are saved to `settings.json`.
 
 | setting | default | what it does |
 |---|---|---|
-| Fishing key | `f` | key to press (`f`, `space`, `f5`, ...). F8 and F10 are reserved for session controls. |
+| Fishing key | `f` | key to press (`f`, `space`, `f5`, ...). F8, F9, and F10 are reserved for session controls. |
 | Stop after | 0 (never) | stop after this many minutes of fishing |
 | WoW window title | `World of Warcraft` | title of the game window; keys are only sent while it's the active window |
 | Take breaks | off | take a random break now and then |
@@ -94,7 +95,9 @@ are saved to `settings.json`.
   output device, so other apps on that device can trigger detections.
 - **Recast timing:** on Windows the recorder stays open between casts. After a
   detected bite, the status shows **Waiting for loot…** and then **Preparing
-  next cast…** for the two configured delays.
+  next cast…** for the two configured delays. If you see that no bobber went out,
+  press **F9** while the script is waiting to retry without counting a timeout.
+  **Attempts** counts cast key presses. **Timeouts** counts waits with no splash match.
 - **Audio problems:** the session stops and shows an error when the output
   device fails or the recorder stops responding. F10 can stop the session
   while it is waiting for audio. Start a new session to retry.

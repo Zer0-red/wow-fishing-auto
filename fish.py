@@ -14,7 +14,7 @@ Run `python fish.py` for the settings window.
     --cli        run without the window, using the saved settings
     --calibrate  just print live audio levels
 
-Hotkeys (work while the game has focus): F8 start/pause, F10 stop.
+Hotkeys (work while the game has focus): F8 start/pause, F9 retry, F10 stop.
 """
 
 import json
@@ -102,7 +102,7 @@ def parse_key(name):
     name = name.strip().lower()
     if len(name) == 1:
         return name
-    if name in {"f8", "f10"}:
+    if name in {"f8", "f9", "f10"}:
         raise ValueError(f"{name.upper()} is reserved for session controls")
     from pynput import keyboard
 
@@ -244,6 +244,8 @@ class Fisher:
         self.input_lock = threading.Lock()
         self.started = threading.Event()
         self.game_pid = None
+        self.listening = False
+        self.retry_requested = False
 
     # -- control ------------------------------------------------------------
     @property
@@ -269,6 +271,11 @@ class Fisher:
     def stop(self):
         with self.input_lock:
             self.stopping = True
+
+    def request_retry(self):
+        with self.input_lock:
+            if self.listening and not self.paused and not self.stopping:
+                self.retry_requested = True
 
     def _press_if_active(self, controller, key):
         # Stop and Pause share this lock with key-down. Always release a key
@@ -420,33 +427,16 @@ class Fisher:
                 continue
             self.casts += 1
             t_cast = time.time()
-            caught = False
-            if matcher is not None:
-                matcher.reset()
-            else:
-                volume_detector = SplashDetector(c["ratio"], c["min_level"])
-            self.status = "Casting..."
-            while time.time() - t_cast < c["timeout"]:
-                if self.stopping or self.paused:
-                    break
-                samples = audio.read_samples()
-                self.level = rms(samples)
-                if time.time() - t_cast < c["settle"]:
-                    continue  # ignore the cast sound and bobber plop
-                self.status = f"Waiting for a bite ({c['timeout'] - (time.time() - t_cast):.0f}s)"
-                if matcher is None:
-                    caught = volume_detector.feed(self.level)
-                else:
-                    score = matcher.feed(samples)
-                    caught = score is not None and score >= threshold
-                if caught:
-                    break
+            caught, retry = self._listen_for_bite(audio, matcher, threshold, t_cast)
             if not keep_capture_open:
                 audio.close()
                 recorder_open = False
             self.elapsed += time.time() - t_cast
             self.level = 0.0
             if self.stopping or self.paused:
+                continue
+            if retry:
+                self.status = "Retrying cast..."
                 continue
 
             # 3. reel in, or 4. recast if nothing bit
@@ -463,9 +453,48 @@ class Fisher:
                 self.status = "Preparing next cast..."
             else:
                 self.misses += 1
-                self.status = "No bite, recasting"
+                self.status = "No splash detected. Recasting..."
 
             self._tick(between(c["recast_min"], c["recast_max"]))
+
+
+    def _listen_for_bite(self, audio, matcher, threshold, t_cast):
+        c = self.cfg
+        caught = False
+        if matcher is not None:
+            matcher.reset()
+        else:
+            volume_detector = SplashDetector(c["ratio"], c["min_level"])
+
+        self.status = "Cast sent..."
+        with self.input_lock:
+            self.listening = True
+            self.retry_requested = False
+        try:
+            while time.time() - t_cast < c["timeout"]:
+                if self.stopping or self.paused or self.retry_requested:
+                    break
+                samples = audio.read_samples()
+                if self.retry_requested:
+                    break
+                self.level = rms(samples)
+                if time.time() - t_cast < c["settle"]:
+                    continue
+                remaining = max(0, c["timeout"] - (time.time() - t_cast))
+                self.status = f"Waiting for a bite ({remaining:.0f}s) · F9 retry"
+                if matcher is None:
+                    caught = volume_detector.feed(self.level)
+                else:
+                    score = matcher.feed(samples)
+                    caught = score is not None and score >= threshold
+                if caught:
+                    break
+        finally:
+            with self.input_lock:
+                retry = self.retry_requested
+                self.retry_requested = False
+                self.listening = False
+        return caught, retry
 
 
 # --------------------------------------------------------------------------- #
@@ -716,7 +745,7 @@ def run_gui():
     stats = ttk.Frame(run, style="Card.TFrame", padding=(7, 4))
     stats.grid(row=1, sticky="ew", pady=(6, 0))
     stat_vars = {}
-    for i, name in enumerate(("Casts", "Bites", "No bite", "Time")):
+    for i, name in enumerate(("Attempts", "Bites", "Timeouts", "Time")):
         stats.columnconfigure(i, weight=1, uniform="stat")
         stat_vars[name] = tk.StringVar(value="0")
         ttk.Label(stats, textvariable=stat_vars[name], style="Stat.TLabel").grid(row=0, column=i, padx=5)
@@ -802,9 +831,9 @@ def run_gui():
         pause_btn.state(["disabled"] if stopping else ["!disabled"])
         stop_btn.state(["!disabled"] if running and not stopping else ["disabled"])
 
-        stat_vars["Casts"].set(bot.casts)
+        stat_vars["Attempts"].set(bot.casts)
         stat_vars["Bites"].set(bot.bites)
-        stat_vars["No bite"].set(bot.misses)
+        stat_vars["Timeouts"].set(bot.misses)
         stat_vars["Time"].set(fmt_time(bot.elapsed))
         info = []
         if cfg["max_minutes"]:
@@ -831,7 +860,11 @@ def run_gui():
         elif k == keyboard.Key.f10:
             bot.stop()
 
-    listener = keyboard.Listener(on_press=on_hotkey, daemon=True)
+    def on_key_release(k):
+        if k == keyboard.Key.f9:
+            bot.request_retry()
+
+    listener = keyboard.Listener(on_press=on_hotkey, on_release=on_key_release, daemon=True)
     listener.start()
 
     def finish_close():
@@ -870,15 +903,19 @@ def run_cli():
         elif k == keyboard.Key.f10:
             bot.stop()
 
-    keyboard.Listener(on_press=on_hotkey, daemon=True).start()
+    def on_key_release(k):
+        if k == keyboard.Key.f9:
+            bot.request_retry()
+
+    keyboard.Listener(on_press=on_hotkey, on_release=on_key_release, daemon=True).start()
     print(f"Using {SETTINGS_FILE.name if SETTINGS_FILE.exists() else 'default settings'}.")
-    print("Click into WoW, then press F8 to start. F8 pauses, F10 stops.")
+    print("Click into WoW, then press F8 to start. F8 pauses, F9 retries, F10 stops.")
     try:
         while not bot.started.wait(0.1):
             pass
         while bot.running:
-            print(f"\r{bot.status:<45} casts {bot.casts}  bites {bot.bites}  "
-                  f"no bite {bot.misses}  {fmt_time(bot.elapsed)}   ", end="", flush=True)
+            print(f"\r{bot.status:<45} attempts {bot.casts}  bites {bot.bites}  "
+                  f"timeouts {bot.misses}  {fmt_time(bot.elapsed)}   ", end="", flush=True)
             time.sleep(0.25)
     except KeyboardInterrupt:
         bot.stop()

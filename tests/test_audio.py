@@ -173,6 +173,44 @@ class TestSplash(unittest.TestCase):
                                  ("Preparing next cast...", .3)])
         self.assertEqual((bot.casts, bot.bites), (2, 1))
 
+    def test_retry_skips_the_wait_without_counting_a_timeout(self):
+        import fish
+        from unittest.mock import Mock
+
+        with self.assertRaisesRegex(ValueError, "reserved"):
+            fish.parse_key("F9")
+
+        bot = fish.Fisher(dict(fish.DEFAULTS, settle=0))
+        bot.game_pid = 123
+        self.assertIsNone(bot.request_retry())
+        self.assertFalse(bot.retry_requested)
+        audio = Mock()
+        matcher = Mock()
+        events = []
+
+        def read():
+            self.assertTrue(bot.listening)
+            bot.request_retry()
+            return np.zeros(2205)
+
+        def press(*_):
+            events.append("key")
+            if len(events) == 2:
+                bot.stop()
+            return True
+
+        audio.read_samples.side_effect = read
+        with patch.object(bot, "_wait_for_game", return_value=True), patch.object(bot, "_press_if_active", press):
+            with patch.object(bot, "_tick", side_effect=AssertionError("Retry should skip the recast delay")):
+                bot._loop(audio, Mock(), "f", matcher, .66)
+
+        self.assertEqual((bot.casts, bot.misses, bot.bites), (2, 0, 0))
+        self.assertFalse(bot.retry_requested)
+        self.assertFalse(bot.listening)
+        audio.open.assert_called_once_with()
+        audio.discard_pending.assert_called_once_with()
+        matcher.feed.assert_not_called()
+
     def test_child_uses_process_capture_without_device_fallback(self):
         from unittest.mock import MagicMock
         connection = MagicMock()
