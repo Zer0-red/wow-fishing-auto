@@ -10,7 +10,7 @@ sound and loots. This script only:
     4. no splash before the cast runs out? -> recast
     5. takes a random break now and then, stops after a set time (optional)
 
-Run `python fish.py` for the settings window.
+Run `python soundcheck.py` for the settings window.
     --cli        run without the window, using the saved settings
     --calibrate  just print live audio levels
 
