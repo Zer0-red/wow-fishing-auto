@@ -122,16 +122,106 @@ class TestSplash(unittest.TestCase):
         params = activation_params(123).ProcessLoopbackParams
         self.assertEqual((params.TargetProcessId, params.ProcessLoopbackMode), (123, 0))
 
+    def test_discard_clears_buffer_and_does_not_wait_for_more_audio(self):
+        from unittest.mock import Mock, call
+
+        old = np.array([[16384, 0], [8192, 8192]], dtype="<i2").tobytes()
+        fresh = np.array([[4096, 4096]], dtype="<i2").tobytes()
+        backend = Mock()
+        backend.read_packet.side_effect = [old, old, None, fresh]
+        source = ProcessLoopbackSource(123, backend=backend)
+        self.assertEqual(source.record(1)[0], .25)
+        source.discard_pending()
+        self.assertEqual(source.record(1)[0], .125)
+        self.assertEqual(backend.read_packet.call_args_list, [call(), call(wait=False), call(wait=False), call()])
+
+    def test_windows_recasts_without_reopening_audio(self):
+        import fish
+        from unittest.mock import Mock
+
+        cfg = dict(fish.DEFAULTS, settle=0, reaction_min=.1, reaction_max=.1,
+                   loot_min=.2, loot_max=.2, recast_min=.3, recast_max=.3)
+        bot = fish.Fisher(cfg)
+        bot.game_pid = 123
+        audio = Mock()
+        audio.read_samples.return_value = np.zeros(2205)
+        events = []
+        audio.open.side_effect = lambda: events.append("open")
+        audio.discard_pending.side_effect = lambda: events.append("discard")
+        audio.close.side_effect = lambda: events.append("close")
+
+        def press(*_):
+            events.append("key")
+            if events.count("key") == 3:
+                bot.stop()
+            return True
+
+        matcher = Mock()
+        matcher.feed.return_value = .95
+        ticks = []
+
+        def tick(seconds):
+            ticks.append((bot.status, seconds))
+            return True
+
+        with patch.object(bot, "_wait_for_game", return_value=True), patch.object(bot, "_press_if_active", press):
+            with patch.object(bot, "_tick", tick):
+                bot._loop(audio, Mock(), "f", matcher, .66)
+
+        self.assertEqual(events, ["open", "key", "key", "discard", "key"])
+        self.assertEqual(ticks, [("Splash! Reeling in", .1), ("Waiting for loot...", .2),
+                                 ("Preparing next cast...", .3)])
+        self.assertEqual((bot.casts, bot.bites), (2, 1))
+
+    def test_retry_skips_the_wait_without_counting_a_timeout(self):
+        import fish
+        from unittest.mock import Mock
+
+        with self.assertRaisesRegex(ValueError, "reserved"):
+            fish.parse_key("F9")
+
+        bot = fish.Fisher(dict(fish.DEFAULTS, settle=0))
+        bot.game_pid = 123
+        self.assertIsNone(bot.request_retry())
+        self.assertFalse(bot.retry_requested)
+        audio = Mock()
+        matcher = Mock()
+        events = []
+
+        def read():
+            self.assertTrue(bot.listening)
+            bot.request_retry()
+            return np.zeros(2205)
+
+        def press(*_):
+            events.append("key")
+            if len(events) == 2:
+                bot.stop()
+            return True
+
+        audio.read_samples.side_effect = read
+        with patch.object(bot, "_wait_for_game", return_value=True), patch.object(bot, "_press_if_active", press):
+            with patch.object(bot, "_tick", side_effect=AssertionError("Retry should skip the recast delay")):
+                bot._loop(audio, Mock(), "f", matcher, .66)
+
+        self.assertEqual((bot.casts, bot.misses, bot.bites), (2, 0, 0))
+        self.assertFalse(bot.retry_requested)
+        self.assertFalse(bot.listening)
+        audio.open.assert_called_once_with()
+        audio.discard_pending.assert_called_once_with()
+        matcher.feed.assert_not_called()
+
     def test_child_uses_process_capture_without_device_fallback(self):
         from unittest.mock import MagicMock
         connection = MagicMock()
-        connection.recv.side_effect = ["open", "read", "close", EOFError()]
+        connection.recv.side_effect = ["open", "read", "discard", "close", EOFError()]
         with patch("audio_capture.open_loopback") as output, patch("windows_process_audio.ProcessLoopbackSource") as process:
             process.return_value.__enter__.return_value.record.return_value = np.zeros(2205)
             _capture_audio(connection, "", CAPTURE_RATE, 2205, 123)
             process.assert_called_once_with(123)
             output.assert_not_called()
-            self.assertEqual(connection.send.call_count, 4)
+            process.return_value.__enter__.return_value.discard_pending.assert_called_once_with()
+            self.assertEqual(connection.send.call_count, 5)
             self.assertEqual(len(connection.send.call_args_list[2].args[0][1]), 2205)
 
     @unittest.skipUnless(sys.platform == "win32", "requires Windows process APIs")
@@ -162,6 +252,8 @@ class TestSplash(unittest.TestCase):
             samples = audio.read_samples()
             self.assertEqual(samples.shape, (2205,))
             self.assertLess(float(np.max(np.abs(samples))), 0.0002)
+            audio.discard_pending()
+            self.assertEqual(audio.read_samples().shape, (2205,))
             audio.close()
             audio.open()
             self.assertEqual(audio.read_samples().shape, (2205,))

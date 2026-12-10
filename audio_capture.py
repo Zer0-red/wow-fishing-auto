@@ -54,6 +54,8 @@ def _capture_audio(connection, device_name, sample_rate, frames, game_pid):
                     elif command == "read":
                         samples = recorder.record(numframes=frames)
                         result = samples if samples.ndim == 1 else samples.mean(axis=1, dtype=np.float32)
+                    elif command == "discard":
+                        recorder.discard_pending()
                     elif command == "close":
                         stream.close()
                         recorder = None
@@ -143,6 +145,9 @@ class AudioCapture:
 
     def read_samples(self):
         return self._request("read", 2, "reading the recorder")
+
+    def discard_pending(self):
+        self._request("discard", 2, "clearing previous cast audio")
 
     def close(self):
         self._request("close", 5, "closing the recorder")

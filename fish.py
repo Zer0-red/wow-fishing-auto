@@ -14,7 +14,7 @@ Run `python fish.py` for the settings window.
     --cli        run without the window, using the saved settings
     --calibrate  just print live audio levels
 
-Hotkeys (work while the game has focus): F8 start/pause, F10 stop.
+Hotkeys (work while the game has focus): F8 start/pause, F9 retry, F10 stop.
 """
 
 import json
@@ -28,10 +28,12 @@ from pathlib import Path
 import numpy as np
 from audio_capture import AudioCapture, CaptureStopped, rms
 from splash_matcher import SplashMatcher
-from splash_references import original_splash_clips
+from splash_references import gear_templates, original_splash_clips
 
 SAMPLE_RATE = 48000
 CHUNK_SEC = 0.05  # 50 ms audio blocks
+BOBBER_TIMEOUT = 4.0
+MAX_UNCONFIRMED_CASTS = 3
 SETTINGS_FILE = Path(__file__).with_name("settings.json")
 SPLASH_CACHE = Path(__file__).with_name(".splash-clips")
 DEFAULT_GAME_WINDOW = "World of Warcraft"
@@ -41,6 +43,7 @@ DEFAULTS = {
     "device": "",
     "splash_wav": "",
     "match_threshold": 0.66,
+    "check_bobber": True,
     "game_window": DEFAULT_GAME_WINDOW,  # only press keys while this is the active window
     # timing (seconds)
     "reaction_min": 0.1, "reaction_max": 0.8,   # splash -> press F
@@ -102,7 +105,7 @@ def parse_key(name):
     name = name.strip().lower()
     if len(name) == 1:
         return name
-    if name in {"f8", "f10"}:
+    if name in {"f8", "f9", "f10"}:
         raise ValueError(f"{name.upper()} is reserved for session controls")
     from pynput import keyboard
 
@@ -112,8 +115,8 @@ def parse_key(name):
         raise ValueError(f"Unknown key: {name!r}")
 
 
-def focused_game_pid(cfg):
-    """Return the process ID of the foreground window if its title matches."""
+def focused_game_window(cfg):
+    """Return (window handle, PID) if the foreground title matches."""
     import ctypes
     from ctypes import wintypes
 
@@ -138,9 +141,14 @@ def focused_game_pid(cfg):
     if title.value.strip().casefold() != target.strip().casefold():
         return None
     pid = wintypes.DWORD()
-    if user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)):
-        return pid.value or None
+    if user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) and pid.value:
+        return hwnd, pid.value
     return None
+
+
+def focused_game_pid(cfg):
+    window = focused_game_window(cfg)
+    return window[1] if window else None
 
 
 def verify_wow_process(pid):
@@ -244,6 +252,8 @@ class Fisher:
         self.input_lock = threading.Lock()
         self.started = threading.Event()
         self.game_pid = None
+        self.listening = False
+        self.retry_requested = False
 
     # -- control ------------------------------------------------------------
     @property
@@ -269,6 +279,11 @@ class Fisher:
     def stop(self):
         with self.input_lock:
             self.stopping = True
+
+    def request_retry(self):
+        with self.input_lock:
+            if self.listening and not self.paused and not self.stopping:
+                self.retry_requested = True
 
     def _press_if_active(self, controller, key):
         # Stop and Pause share this lock with key-down. Always release a key
@@ -331,7 +346,7 @@ class Fisher:
             key = parse_key(self.cfg["key"])
             rate = session_rate()
             frames = int(rate * CHUNK_SEC)
-            matcher = threshold = None
+            matcher = threshold = bobber = None
             self.game_pid = None
             if sys.platform == "win32":
                 from windows_process_audio import MINIMUM_BUILD
@@ -348,6 +363,11 @@ class Fisher:
                         raise CaptureStopped
 
                 matcher = windows_matcher(self.cfg, rate, check_cancel)
+                if self.cfg["check_bobber"]:
+                    from bobber_vision import BobberMatcher
+
+                    self.status = "Loading bobber references..."
+                    bobber = BobberMatcher(gear_templates(SPLASH_CACHE / "gear", check_cancel))
 
             end = time.monotonic() + delay
             while time.monotonic() < end and not self.stopping:
@@ -371,7 +391,7 @@ class Fisher:
             with AudioCapture(self.cfg["device"], rate, frames, lambda: self.stopping,
                               game_pid=self.game_pid) as audio:
                 audio.wait_ready()
-                self._loop(audio, controller, key, matcher, threshold)
+                self._loop(audio, controller, key, matcher, threshold, bobber)
             if self.status != "Time limit reached":
                 self.status = "Stopped"
         except CaptureStopped:
@@ -381,7 +401,10 @@ class Fisher:
         finally:
             self.level = 0.0
 
-    def _loop(self, audio, controller, key, matcher, threshold):
+    def _loop(self, audio, controller, key, matcher, threshold, bobber=None):
+        keep_capture_open = self.game_pid is not None
+        recorder_open = False
+        unconfirmed = 0
         while not self.stopping:
             self._wait_while_paused()
             if self.stopping:
@@ -403,39 +426,48 @@ class Fisher:
 
             if not self._wait_for_game():
                 continue
-            # Verify that capture works before sending a cast key.
-            self.status = "Opening audio recorder..."
-            audio.open()
+            # Verify that capture works before the first cast. Keep the
+            # process stream open so subsequent casts avoid WASAPI activation.
+            if not recorder_open:
+                self.status = "Opening audio recorder..."
+                audio.open()
+                recorder_open = True
+            else:
+                audio.discard_pending()
+            before = self._bobber_frame() if bobber is not None else None
+            if bobber is not None and before is None:
+                continue  # Focus changed while taking the before-cast frame.
             if not self._press_if_active(controller, key):
-                audio.close()
+                if not keep_capture_open:
+                    audio.close()
+                    recorder_open = False
                 continue
             self.casts += 1
             t_cast = time.time()
-            caught = False
-            if matcher is not None:
-                matcher.reset()
-            else:
-                volume_detector = SplashDetector(c["ratio"], c["min_level"])
-            self.status = "Casting..."
-            while time.time() - t_cast < c["timeout"]:
-                if self.stopping or self.paused:
-                    break
-                samples = audio.read_samples()
-                self.level = rms(samples)
-                if time.time() - t_cast < c["settle"]:
-                    continue  # ignore the cast sound and bobber plop
-                self.status = f"Waiting for a bite ({c['timeout'] - (time.time() - t_cast):.0f}s)"
-                if matcher is None:
-                    caught = volume_detector.feed(self.level)
-                else:
-                    score = matcher.feed(samples)
-                    caught = score is not None and score >= threshold
-                if caught:
-                    break
-            audio.close()
+            if bobber is not None:
+                confirmed = self._confirm_bobber(bobber, before)
+                if not confirmed:
+                    self.elapsed += time.time() - t_cast
+                    if confirmed is None:
+                        continue  # Stop, pause or focus loss: no automatic retry decision.
+                    unconfirmed += 1
+                    if unconfirmed >= MAX_UNCONFIRMED_CASTS:
+                        raise RuntimeError("No gold bobber gear after 3 attempts. Check that the icon is visible.")
+                    self.status = "No bobber found. Retrying..."
+                    self._tick(between(c["recast_min"], c["recast_max"]))
+                    continue
+                unconfirmed = 0
+                audio.discard_pending()
+            caught, retry = self._listen_for_bite(audio, matcher, threshold, t_cast)
+            if not keep_capture_open:
+                audio.close()
+                recorder_open = False
             self.elapsed += time.time() - t_cast
             self.level = 0.0
             if self.stopping or self.paused:
+                continue
+            if retry:
+                self.status = "Retrying cast..."
                 continue
 
             # 3. reel in, or 4. recast if nothing bit
@@ -446,13 +478,93 @@ class Fisher:
                     continue
                 if not self._press_if_active(controller, key):
                     continue
+                self.status = "Waiting for loot..."
                 if not self._tick(between(c["loot_min"], c["loot_max"])):
                     continue
+                self.status = "Preparing next cast..."
             else:
                 self.misses += 1
-                self.status = "No bite, recasting"
+                self.status = "No splash detected. Recasting..."
 
             self._tick(between(c["recast_min"], c["recast_max"]))
+
+
+    def _bobber_frame(self):
+        from windows_bobber_capture import capture_client
+
+        window = focused_game_window(self.cfg)
+        if window is None:
+            return None
+        hwnd, pid = window
+        if pid != self.game_pid:
+            raise RuntimeError("The WoW process changed. Stop and start a new session.")
+        frame = capture_client(hwnd)
+        if frame is not None and np.ptp(frame[::8, ::8]) < 8:
+            raise RuntimeError("The WoW window appears blank. Try windowed or borderless mode.")
+        return frame
+
+    def _confirm_bobber(self, matcher, before):
+        deadline = time.monotonic() + BOBBER_TIMEOUT
+        last = None
+        while not (self.paused or self.stopping):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self.status = f"Checking for bobber ({remaining:.0f}s)..."
+            frame = self._bobber_frame()
+            if frame is None:
+                lost_focus = time.monotonic()
+                if not self._wait_for_game():
+                    return None
+                deadline += time.monotonic() - lost_focus
+                last = None
+                continue
+            if frame.shape != before.shape:
+                raise RuntimeError("The WoW window changed size during the bobber check. Start again.")
+            found = matcher.find(frame, before)
+            if found and last and abs(found.x - last.x) + abs(found.y - last.y) <= found.size:
+                return True
+            last = found
+            time.sleep(0.15)
+        return None
+
+    def _listen_for_bite(self, audio, matcher, threshold, t_cast):
+        c = self.cfg
+        caught = False
+        if matcher is not None:
+            matcher.reset()
+        else:
+            volume_detector = SplashDetector(c["ratio"], c["min_level"])
+
+        self.status = "Cast sent..."
+        with self.input_lock:
+            self.listening = True
+            self.retry_requested = False
+        try:
+            while time.time() - t_cast < c["timeout"]:
+                if self.stopping or self.paused or self.retry_requested:
+                    break
+                samples = audio.read_samples()
+                if self.retry_requested:
+                    break
+                self.level = rms(samples)
+                if time.time() - t_cast < c["settle"]:
+                    continue
+                remaining = max(0, c["timeout"] - (time.time() - t_cast))
+                self.status = f"Waiting for a bite ({remaining:.0f}s) · F9 retry"
+                if matcher is None:
+                    caught = volume_detector.feed(self.level)
+                else:
+                    score = matcher.feed(samples)
+                    caught = score is not None and score >= threshold
+                if caught:
+                    break
+        finally:
+            with self.input_lock:
+                retry = self.retry_requested
+                self.retry_requested = False
+                self.listening = False
+        return caught, retry
 
 
 # --------------------------------------------------------------------------- #
@@ -589,6 +701,7 @@ def run_gui():
     detection = card(right, "Detection")
     detection.pack_configure(pady=(7, 0))
     splash_path = cfg["splash_wav"]
+    check_bobber = tk.BooleanVar(value=cfg["check_bobber"])
     if sys.platform == "win32":
         clip_name = tk.StringVar()
 
@@ -620,6 +733,8 @@ def run_gui():
         ttk.Button(clip_actions, text="Choose WAV…", style="Secondary.TButton",
                    command=choose_wav).pack(side="left", padx=(5, 0))
         show_clip()
+        ttk.Checkbutton(detection, text="Confirm bobber before waiting", variable=check_bobber,
+                        style="Card.TCheckbutton").grid(row=4, column=0, columnspan=5, sticky="w", pady=(5, 0))
     else:
         row(detection, 1, "Sensitivity", "ratio", "×")
         row(detection, 2, "Ignore sounds below", "min_level")
@@ -686,7 +801,7 @@ def run_gui():
             return False
         error_label.grid_remove()
         cfg.update(values, key=key, breaks=brk_var.get(), game_window=title or DEFAULT_GAME_WINDOW,
-                   splash_wav=splash_path)
+                   splash_wav=splash_path, check_bobber=check_bobber.get())
         save_settings(cfg)
         return True
 
@@ -703,7 +818,7 @@ def run_gui():
     stats = ttk.Frame(run, style="Card.TFrame", padding=(7, 4))
     stats.grid(row=1, sticky="ew", pady=(6, 0))
     stat_vars = {}
-    for i, name in enumerate(("Casts", "Bites", "No bite", "Time")):
+    for i, name in enumerate(("Attempts", "Bites", "Timeouts", "Time")):
         stats.columnconfigure(i, weight=1, uniform="stat")
         stat_vars[name] = tk.StringVar(value="0")
         ttk.Label(stats, textvariable=stat_vars[name], style="Stat.TLabel").grid(row=0, column=i, padx=5)
@@ -789,9 +904,9 @@ def run_gui():
         pause_btn.state(["disabled"] if stopping else ["!disabled"])
         stop_btn.state(["!disabled"] if running and not stopping else ["disabled"])
 
-        stat_vars["Casts"].set(bot.casts)
+        stat_vars["Attempts"].set(bot.casts)
         stat_vars["Bites"].set(bot.bites)
-        stat_vars["No bite"].set(bot.misses)
+        stat_vars["Timeouts"].set(bot.misses)
         stat_vars["Time"].set(fmt_time(bot.elapsed))
         info = []
         if cfg["max_minutes"]:
@@ -818,7 +933,11 @@ def run_gui():
         elif k == keyboard.Key.f10:
             bot.stop()
 
-    listener = keyboard.Listener(on_press=on_hotkey, daemon=True)
+    def on_key_release(k):
+        if k == keyboard.Key.f9:
+            bot.request_retry()
+
+    listener = keyboard.Listener(on_press=on_hotkey, on_release=on_key_release, daemon=True)
     listener.start()
 
     def finish_close():
@@ -857,15 +976,19 @@ def run_cli():
         elif k == keyboard.Key.f10:
             bot.stop()
 
-    keyboard.Listener(on_press=on_hotkey, daemon=True).start()
+    def on_key_release(k):
+        if k == keyboard.Key.f9:
+            bot.request_retry()
+
+    keyboard.Listener(on_press=on_hotkey, on_release=on_key_release, daemon=True).start()
     print(f"Using {SETTINGS_FILE.name if SETTINGS_FILE.exists() else 'default settings'}.")
-    print("Click into WoW, then press F8 to start. F8 pauses, F10 stops.")
+    print("Click into WoW, then press F8 to start. F8 pauses, F9 retries, F10 stops.")
     try:
         while not bot.started.wait(0.1):
             pass
         while bot.running:
-            print(f"\r{bot.status:<45} casts {bot.casts}  bites {bot.bites}  "
-                  f"no bite {bot.misses}  {fmt_time(bot.elapsed)}   ", end="", flush=True)
+            print(f"\r{bot.status:<45} attempts {bot.casts}  bites {bot.bites}  "
+                  f"timeouts {bot.misses}  {fmt_time(bot.elapsed)}   ", end="", flush=True)
             time.sleep(0.25)
     except KeyboardInterrupt:
         bot.stop()
