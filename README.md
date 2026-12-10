@@ -17,8 +17,9 @@ happens**:
 
 ![settings window](docs/window.png)
 
-Press **Start fishing** and the settings window turns into a small status
-window that stays on top of the game:
+The settings window shows session, break, timing, and detection options
+together. **Start fishing** switches to a compact status view that stays
+on top of the game:
 
 ![running](docs/running.png)
 
@@ -48,29 +49,29 @@ pip install -r requirements.txt
 ```
 python fish.py
 ```
-The settings window opens. Fill in the numbers and press **Start fishing**;
-anything invalid turns red. You then have 3 seconds to click into WoW. **F8**
-pauses and resumes, **F10** stops, and **Settings** takes you back. WoW has to
-be the focused window while it runs. Settings are saved to `settings.json`.
+Review your settings and press **Start fishing**. If a value needs attention,
+the app highlights the field and explains what to enter. After audio initializes,
+you have 3 seconds to click into WoW. **F8** pauses or resumes, **F10** stops,
+and **Settings** returns to the form. Settings are saved to `settings.json`.
 
 | setting | default | what it does |
 |---|---|---|
 | Fishing key | `f` | key to press (`f`, `space`, `f5`, ...). F8 and F10 are reserved for session controls. |
 | Stop after | 0 (never) | stop after this many minutes of fishing |
-| Only press keys in | `World of Warcraft` | title of the game window; keys are only sent while it's the active window |
+| WoW window title | `World of Warcraft` | title of the game window; keys are only sent while it's the active window |
 | Take breaks | off | take a random break now and then |
 | Break every | 20 to 40 min | random time between breaks |
 | Break length | 1 to 5 min | random length of each break |
-| Splash → press F | 0.1 to 0.8 s | random delay before reeling in |
-| Wait after a catch | 1.2 to 2 s | random wait while the addon loots |
-| Pause before recasting | 0.2 to 0.6 s | random pause before each new cast |
-| No bite, recast after | 22 s | no splash by then means no fish, so recast |
+| Reaction delay | 0.1 to 0.8 s | random delay before reeling in |
+| After a bite | 1.2 to 2 s | random wait while the addon loots |
+| Before recasting | 0.2 to 0.6 s | random pause before each new cast |
+| No-bite timeout | 22 s | no splash by then means no fish, so recast |
 | Sensitivity | 4× | how much louder than the background a splash must be |
 | Ignore sounds below | 0.02 | ignore anything quieter than this |
 
 ### Safety
 - **Window focus (Windows):** before each key press, the script checks that
-  the active window's title matches "Only press keys in". The title is required
+  the active window's title matches "WoW window title". The title is required
   on Windows. The script waits before casting if the title doesn't match and
   resumes when it matches again. It skips reeling if the title doesn't match
   at that point. On Linux and macOS, keep the game focused yourself.
