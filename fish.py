@@ -366,262 +366,323 @@ class Fisher:
 # --------------------------------------------------------------------------- #
 def run_gui():
     import tkinter as tk
-    from tkinter import ttk
+    from tkinter import font, ttk
     from pynput import keyboard
 
     cfg = load_settings()
     bot = Fisher(cfg)
 
-    # -- look -----------------------------------------------------------------
-    BG, CARD, FIELD = "#17181c", "#22242b", "#2e3139"
-    TEXT, MUTED, ACCENT, ERROR = "#e8e9ed", "#9095a3", "#3b82f6", "#ef4444"
-    GOOD, WARN = "#22c55e", "#f59e0b"
+    BG, CARD, FIELD, BORDER = "#141a23", "#202a38", "#151d29", "#3b4b60"
+    TEXT, MUTED, ACCENT = "#f3f6fb", "#b2bfd0", "#78e4ce"
+    ERROR, WARN = "#ff9caa", "#f7ca83"
 
     root = tk.Tk()
     root.title("Settings")
     root.configure(bg=BG)
     root.resizable(False, False)
+    body_font = font.Font(root, family="Segoe UI", size=10)
+    char = body_font.measure("0")
 
-    st = ttk.Style(root)
-    st.theme_use("clam")
-    st.configure(".", background=BG, foreground=TEXT, font=("Segoe UI", 10))
-    st.configure("Card.TFrame", background=CARD)
-    st.configure("Card.TLabel", background=CARD, foreground=TEXT)
-    st.configure("Muted.TLabel", background=CARD, foreground=MUTED)
-    st.configure("Head.TLabel", background=CARD, foreground=TEXT, font=("Segoe UI", 11, "bold"))
-    st.configure("Title.TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 15, "bold"))
-    st.configure("Sub.TLabel", background=BG, foreground=MUTED)
-    st.configure("Status.TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 12, "bold"))
-    st.configure("Stat.TLabel", background=CARD, foreground=TEXT, font=("Segoe UI", 16, "bold"))
-    st.configure("TEntry", fieldbackground=FIELD, foreground=TEXT, insertcolor=TEXT,
-                 bordercolor=FIELD, lightcolor=FIELD, darkcolor=FIELD, padding=4)
-    st.configure("Bad.TEntry", fieldbackground="#4a1f24", foreground=TEXT, insertcolor=TEXT,
-                 bordercolor=ERROR, lightcolor=ERROR, darkcolor=ERROR, padding=4)
-    st.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)])
-    st.configure("Card.TCheckbutton", background=CARD, foreground=TEXT,
-                 indicatorbackground=FIELD, indicatorforeground=TEXT)
-    st.map("Card.TCheckbutton", background=[("active", CARD)],
-           indicatorbackground=[("selected", ACCENT)])
-    for name, color, hover in (("Accent", ACCENT, "#2563eb"), ("Plain", FIELD, "#3a3e48")):
-        st.configure(f"{name}.TButton", background=color, foreground="white", borderwidth=0,
-                     focusthickness=0, padding=(16, 8), font=("Segoe UI", 10, "bold"))
-        st.map(f"{name}.TButton", background=[("active", hover), ("disabled", CARD)],
-               foreground=[("disabled", MUTED)])
-    st.configure("Meter.Horizontal.TProgressbar", background=GOOD, troughcolor=FIELD,
-                 bordercolor=FIELD, lightcolor=GOOD, darkcolor=GOOD)
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    style.configure(".", background=BG, foreground=TEXT, font=body_font)
+    style.configure("Card.TFrame", background=CARD)
+    style.configure("Card.TLabel", background=CARD)
+    style.configure("Hint.TLabel", foreground=MUTED)
+    style.configure("CardHint.TLabel", background=CARD, foreground=MUTED)
+    style.configure("Error.TLabel", foreground=ERROR)
+    style.configure("Title.TLabel", font=("Segoe UI", 17, "bold"))
+    style.configure("Section.TLabel", background=CARD, font=("Segoe UI", 10, "bold"))
+    style.configure("Status.TLabel", font=("Segoe UI", 11, "bold"))
+    style.configure("Stat.TLabel", background=CARD, font=("Segoe UI", 15, "bold"))
+    for name, field_color, border_color in (
+        ("TEntry", FIELD, BORDER), ("Bad.TEntry", "#402533", ERROR)
+    ):
+        style.configure(name, fieldbackground=field_color, insertcolor=TEXT, borderwidth=1,
+                        bordercolor=border_color, lightcolor=field_color,
+                        darkcolor=field_color, padding=(7, 4))
+        style.map(name, bordercolor=[("focus", ACCENT if name == "TEntry" else ERROR)])
+    style.configure("Card.TCheckbutton", background=CARD, indicatorbackground=FIELD,
+                    indicatorforeground=TEXT, focuscolor=ACCENT)
+    style.map("Card.TCheckbutton", background=[("active", CARD)],
+              indicatorbackground=[("selected", ACCENT)])
+    for name, bg, fg, hover in (
+        ("Primary", ACCENT, "#10241f", "#a3f1e1"),
+        ("Secondary", CARD, TEXT, "#303e51"),
+    ):
+        button_style = f"{name}.TButton"
+        style.configure(button_style, background=bg, foreground=fg, bordercolor=BORDER,
+                        lightcolor=bg, darkcolor=bg, focuscolor=TEXT if name != "Primary" else fg,
+                        padding=(10, 5), font=("Segoe UI", 10, "bold"))
+        style.map(button_style, background=[("disabled", BG), ("active", hover)],
+                  foreground=[("disabled", MUTED)], bordercolor=[("focus", ACCENT)])
+    style.configure("Audio.Horizontal.TProgressbar", background=ACCENT, troughcolor=FIELD,
+                    bordercolor=FIELD, lightcolor=ACCENT, darkcolor=ACCENT, thickness=4)
+
+    settings = ttk.Frame(root, padding=14)
+    settings.columnconfigure(0, weight=1)
+    ttk.Label(settings, text="Fishing settings", style="Title.TLabel").grid(row=0, sticky="w", pady=(0, 9))
+
+    settings_grid = ttk.Frame(settings)
+    settings_grid.grid(row=1, sticky="ew")
+    settings_grid.columnconfigure((0, 1), weight=1)
+    left = ttk.Frame(settings_grid)
+    right = ttk.Frame(settings_grid)
+    left.grid(row=0, column=0, sticky="new", padx=(0, 4))
+    right.grid(row=0, column=1, sticky="new", padx=(4, 0))
 
     def card(parent, title):
-        f = ttk.Frame(parent, style="Card.TFrame", padding=(14, 10, 14, 12))
-        ttk.Label(f, text=title, style="Head.TLabel").grid(row=0, column=0, columnspan=5,
-                                                           sticky="w", pady=(0, 6))
-        f.columnconfigure(0, minsize=170)
-        return f
+        frame = ttk.Frame(parent, style="Card.TFrame", padding=(10, 7))
+        frame.pack(fill="x")
+        ttk.Label(frame, text=title, style="Section.TLabel").grid(
+            row=0, column=0, columnspan=5, sticky="w", pady=(0, 4))
+        frame.columnconfigure(0, weight=1)
+        return frame
 
-    # -- settings screen --------------------------------------------------------
-    # (key, kind) for every field so we can validate and save on Start
     fields = {}
 
-    def num_entry(parent, key):
-        var = tk.StringVar(value=f"{cfg[key]:g}" if isinstance(cfg[key], (int, float)) else cfg[key])
-        e = ttk.Entry(parent, textvariable=var, width=7, justify="center")
-        fields[key] = (var, e)
-        return e
+    def text_entry(parent, value, width):
+        var = tk.StringVar(value=value)
+        return var, ttk.Entry(parent, textvariable=var, width=width)
 
-    def row(parent, r, label, key, unit, key2=None):
-        ttk.Label(parent, text=label, style="Card.TLabel").grid(row=r, column=0, sticky="w", pady=3)
-        num_entry(parent, key).grid(row=r, column=1)
-        col = 2
+    def number_entry(parent, key, label):
+        value = cfg[key]
+        var, entry = text_entry(parent, f"{value:g}" if isinstance(value, (int, float)) else value, 5)
+        entry.configure(justify="center")
+        fields[key] = (var, entry, label)
+        return entry
+
+    def row(parent, index, label, key, unit="", key2=None):
+        ttk.Label(parent, text=label, style="Card.TLabel").grid(row=index, column=0, sticky="w", pady=1)
+        number_entry(parent, key, label).grid(row=index, column=1, sticky="w", padx=(7, 0), pady=1)
+        end = 2
         if key2:
-            ttk.Label(parent, text="to", style="Muted.TLabel").grid(row=r, column=2, padx=6)
-            num_entry(parent, key2).grid(row=r, column=3)
-            col = 4
-        ttk.Label(parent, text=unit, style="Muted.TLabel").grid(row=r, column=col, sticky="w", padx=(6, 0))
+            ttk.Label(parent, text="to", style="CardHint.TLabel").grid(row=index, column=2, padx=4)
+            number_entry(parent, key2, label).grid(row=index, column=3, pady=1)
+            end = 4
+        if unit:
+            ttk.Label(parent, text=unit, style="CardHint.TLabel").grid(row=index, column=end, sticky="w", padx=(5, 0))
 
-    settings = ttk.Frame(root, padding=18)
-    ttk.Label(settings, text="Settings", style="Title.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
-    ttk.Label(settings, text="Presses your Forever Fishing key when the splash happens.",
-              style="Sub.TLabel").grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 12))
+    session = card(left, "Session")
+    ttk.Label(session, text="Fishing key", style="Card.TLabel").grid(row=1, column=0, sticky="w")
+    key_var, key_entry = text_entry(session, cfg["key"], 5)
+    key_entry.grid(row=1, column=1, sticky="w", padx=(7, 0), pady=1)
 
-    left = ttk.Frame(settings)
-    right = ttk.Frame(settings)
-    left.grid(row=2, column=0, sticky="n", padx=(0, 10))
-    right.grid(row=2, column=1, sticky="n")
+    ttk.Label(session, text="Stop after", style="Card.TLabel").grid(row=2, column=0, sticky="w")
+    stop_after = ttk.Frame(session, style="Card.TFrame")
+    stop_after.grid(row=2, column=1, sticky="w", padx=(7, 0), pady=1)
+    number_entry(stop_after, "max_minutes", "Stop after").pack(side="left")
+    ttk.Label(stop_after, text="min · 0 = no limit", style="CardHint.TLabel").pack(side="left", padx=(5, 0))
 
-    s = card(left, "Session")
-    s.pack(fill="x")
-    ttk.Label(s, text="Fishing key", style="Card.TLabel").grid(row=1, column=0, sticky="w", pady=3)
-    key_var = tk.StringVar(value=cfg["key"])
-    ttk.Entry(s, textvariable=key_var, width=7, justify="center").grid(row=1, column=1)
-    row(s, 2, "Stop after", "max_minutes", "min  (0 = never)")
-    ttk.Label(s, text="Only press keys in", style="Card.TLabel").grid(row=3, column=0, sticky="w", pady=3)
-    win_var = tk.StringVar(value=cfg["game_window"])
-    win_entry = ttk.Entry(s, textvariable=win_var, width=22)
-    win_entry.grid(row=3, column=1, columnspan=4, sticky="w")
+    ttk.Label(session, text="WoW window title", style="Card.TLabel").grid(row=3, column=0, sticky="w")
+    win_var, win_entry = text_entry(session, cfg["game_window"], 17)
+    win_entry.grid(row=3, column=1, sticky="ew", padx=(7, 0), pady=1)
 
-    b = card(left, "Breaks")
-    b.pack(fill="x", pady=(10, 0))
+    breaks = card(left, "Breaks")
+    breaks.pack_configure(pady=(7, 0))
     brk_var = tk.BooleanVar(value=cfg["breaks"])
-    ttk.Checkbutton(b, text="Take breaks now and then", variable=brk_var,
-                    style="Card.TCheckbutton").grid(row=1, column=0, columnspan=5, sticky="w", pady=3)
-    row(b, 2, "Break every", "break_every_min", "min", "break_every_max")
-    row(b, 3, "Break length", "break_len_min", "min", "break_len_max")
+    ttk.Checkbutton(breaks, text="Take breaks", variable=brk_var, style="Card.TCheckbutton").grid(
+        row=1, column=0, columnspan=5, sticky="w", pady=(0, 2))
+    row(breaks, 2, "Break every", "break_every_min", "min", "break_every_max")
+    row(breaks, 3, "Break length", "break_len_min", "min", "break_len_max")
 
-    t = card(right, "Timing")
-    t.pack(fill="x")
-    row(t, 1, "Splash → press F", "reaction_min", "s", "reaction_max")
-    row(t, 2, "Wait after a catch", "loot_min", "s", "loot_max")
-    row(t, 3, "Pause before recasting", "recast_min", "s", "recast_max")
-    row(t, 4, "No bite, recast after", "timeout", "s")
+    timing = card(right, "Timing")
+    row(timing, 1, "Reaction delay", "reaction_min", "s", "reaction_max")
+    row(timing, 2, "After a bite", "loot_min", "s", "loot_max")
+    row(timing, 3, "Before recasting", "recast_min", "s", "recast_max")
+    row(timing, 4, "No-bite timeout", "timeout", "s")
 
-    d = card(right, "Splash detection")
-    d.pack(fill="x", pady=(10, 0))
-    row(d, 1, "Sensitivity", "ratio", "×  (lower = more sensitive)")
-    row(d, 2, "Ignore sounds below", "min_level", "")
+    detection = card(right, "Detection")
+    detection.pack_configure(pady=(7, 0))
+    row(detection, 1, "Sensitivity", "ratio", "×")
+    row(detection, 2, "Ignore sounds below", "min_level")
+    ttk.Label(detection, text="Lower = more sensitive", style="CardHint.TLabel").grid(
+        row=3, column=0, columnspan=5, sticky="w", pady=(2, 0))
 
-    bottom = ttk.Frame(settings)
-    bottom.grid(row=3, column=0, columnspan=2, sticky="we", pady=(14, 0))
     error_var = tk.StringVar()
-    tk.Label(bottom, textvariable=error_var, bg=BG, fg=ERROR, font=("Segoe UI", 10)).pack(side="left")
-    start_btn = ttk.Button(bottom, text="Start fishing  ▶", style="Accent.TButton")
-    start_btn.pack(side="right")
+    error_label = ttk.Label(settings, textvariable=error_var, style="Error.TLabel", wraplength=56 * char)
+    start_btn = ttk.Button(settings, text="Start fishing", style="Primary.TButton")
+    start_btn.grid(row=3, sticky="e", pady=(8, 0))
 
-    # limits per field: (min, max)
-    LIMITS = {
+    limits = {
         "max_minutes": (0, 1440), "break_every_min": (1, 600), "break_every_max": (1, 600),
         "break_len_min": (0, 120), "break_len_max": (0, 120),
         "reaction_min": (0, 5), "reaction_max": (0, 5), "loot_min": (0, 10), "loot_max": (0, 10),
         "recast_min": (0, 30), "recast_max": (0, 30), "timeout": (5, 60),
         "ratio": (1.2, 20), "min_level": (0, 1),
     }
-    PAIRS = [("break_every_min", "break_every_max"), ("break_len_min", "break_len_max"),
+    pairs = (("break_every_min", "break_every_max"), ("break_len_min", "break_len_max"),
              ("reaction_min", "reaction_max"), ("loot_min", "loot_max"),
-             ("recast_min", "recast_max")]
+             ("recast_min", "recast_max"))
 
     def read_settings():
-        """Validate every field. Returns True and fills cfg if all good."""
         problems, values = [], {}
-        for key, (var, entry) in fields.items():
-            entry.configure(style="TEntry")
-            try:
-                v = float(var.get().replace(",", "."))
-                lo, hi = LIMITS[key]
-                if not lo <= v <= hi:
-                    raise ValueError(f"must be {lo:g}–{hi:g}")
-                values[key] = v
-            except ValueError as e:
-                entry.configure(style="Bad.TEntry")
-                problems.append(str(e) if "must be" in str(e) else "not a number")
-        for a, z in PAIRS:
-            if a in values and z in values and values[a] > values[z]:
-                fields[a][1].configure(style="Bad.TEntry")
-                fields[z][1].configure(style="Bad.TEntry")
-                problems.append("first number of a range is bigger than the second")
-        key = key_var.get().strip()
+
+        def invalid(entry, message):
+            entry.configure(style="Bad.TEntry")
+            problems.append((entry, message))
+
+        key, title = key_var.get().strip(), win_var.get().strip()
+        key_entry.configure(style="TEntry")
+        win_entry.configure(style="TEntry")
         try:
             parse_key(key)
-        except ValueError as e:
-            problems.append(str(e))
-        title = win_var.get().strip()
-        win_entry.configure(style="TEntry")
+        except ValueError as error:
+            invalid(key_entry, str(error))
         if sys.platform == "win32" and not title:
-            win_entry.configure(style="Bad.TEntry")
-            problems.append("enter the title of the WoW window")
+            invalid(win_entry, "Enter the WoW window title.")
+
+        for name, (var, entry, label) in fields.items():
+            entry.configure(style="TEntry")
+            try:
+                value = float(var.get().replace(",", "."))
+            except ValueError:
+                invalid(entry, f"{label} needs a number.")
+                continue
+            lo, hi = limits[name]
+            if lo <= value <= hi:
+                values[name] = value
+            else:
+                invalid(entry, f"{label} must be between {lo:g} and {hi:g}.")
+
+        for first, last in pairs:
+            if first in values and last in values and values[first] > values[last]:
+                _, entry, label = fields[first]
+                invalid(entry, f"{label}: the first value must be smaller or equal.")
+                fields[last][1].configure(style="Bad.TEntry")
+
         if problems:
-            error_var.set("Check the red fields: " + problems[0])
+            entry, message = problems[0]
+            error_var.set(message)
+            error_label.grid(row=2, sticky="w", pady=(7, 0))
+            entry.focus_set()
             return False
-        error_var.set("")
+        error_label.grid_remove()
         cfg.update(values, key=key, breaks=brk_var.get(), game_window=title or DEFAULT_GAME_WINDOW)
         save_settings(cfg)
         return True
 
-    # -- running screen ---------------------------------------------------------
-    run = ttk.Frame(root, padding=16)
-    status_var = tk.StringVar(value="")
-    dot = tk.Label(run, text="●", bg=BG, fg=WARN, font=("Segoe UI", 14))
-    dot.grid(row=0, column=0, sticky="w")
-    ttk.Label(run, textvariable=status_var, style="Status.TLabel", width=34).grid(
-        row=0, column=1, columnspan=3, sticky="w", padx=(6, 0))
+    run = ttk.Frame(root, padding=11)
+    run.columnconfigure(0, weight=1)
+    banner = ttk.Frame(run)
+    banner.grid(row=0, sticky="ew")
+    dot = tk.Label(banner, text="●", bg=BG, fg=MUTED, font=("Segoe UI", 9))
+    dot.pack(side="left", anchor="n", padx=(0, 5), pady=(2, 0))
+    status_var = tk.StringVar(value="Starting audio…")
+    ttk.Label(banner, textvariable=status_var, style="Status.TLabel", wraplength=34 * char).pack(
+        side="left", fill="x", expand=True)
 
-    stats = ttk.Frame(run, style="Card.TFrame", padding=(12, 8))
-    stats.grid(row=1, column=0, columnspan=4, sticky="we", pady=10)
+    stats = ttk.Frame(run, style="Card.TFrame", padding=(7, 4))
+    stats.grid(row=1, sticky="ew", pady=(6, 0))
     stat_vars = {}
     for i, name in enumerate(("Casts", "Bites", "No bite", "Time")):
+        stats.columnconfigure(i, weight=1, uniform="stat")
         stat_vars[name] = tk.StringVar(value="0")
-        ttk.Label(stats, textvariable=stat_vars[name], style="Stat.TLabel").grid(row=0, column=i, padx=14)
-        ttk.Label(stats, text=name, style="Muted.TLabel").grid(row=1, column=i, padx=14)
+        ttk.Label(stats, textvariable=stat_vars[name], style="Stat.TLabel").grid(row=0, column=i, padx=5)
+        ttk.Label(stats, text=name, style="CardHint.TLabel").grid(row=1, column=i, padx=5)
+
+    audio_bar = ttk.Frame(run)
+    audio_bar.grid(row=2, sticky="ew", pady=(5, 0))
+    ttk.Label(audio_bar, text="Audio", style="Hint.TLabel").pack(side="left", padx=(0, 6))
+    meter = ttk.Progressbar(audio_bar, length=8 * char, maximum=0.2, style="Audio.Horizontal.TProgressbar")
+    meter.pack(side="left", fill="x", expand=True)
+
     info_var = tk.StringVar()
-    ttk.Label(run, textvariable=info_var, style="Sub.TLabel").grid(row=2, column=0, columnspan=4, sticky="w")
+    info_label = ttk.Label(run, textvariable=info_var, style="Hint.TLabel", wraplength=34 * char)
 
-    meter = ttk.Progressbar(run, length=360, maximum=0.2, style="Meter.Horizontal.TProgressbar")
-    meter.grid(row=3, column=0, columnspan=4, sticky="we", pady=(8, 12))
+    actions = ttk.Frame(run)
+    actions.grid(row=4, sticky="ew", pady=(7, 0))
+    actions.columnconfigure((0, 1, 2), weight=1, uniform="action")
+    pause_btn = ttk.Button(actions, text="Pause (F8)", width=11, style="Primary.TButton")
+    stop_btn = ttk.Button(actions, text="Stop (F10)", style="Secondary.TButton", command=bot.stop)
+    back_btn = ttk.Button(actions, text="Settings", style="Secondary.TButton")
+    pause_btn.grid(row=0, column=0, sticky="ew")
+    stop_btn.grid(row=0, column=1, sticky="ew", padx=4)
+    back_btn.grid(row=0, column=2, sticky="ew")
 
-    pause_btn = ttk.Button(run, text="Pause  (F8)", style="Accent.TButton")
-    stop_btn = ttk.Button(run, text="Stop  (F10)", style="Plain.TButton", command=bot.stop)
-    back_btn = ttk.Button(run, text="Settings", style="Plain.TButton")
-    pause_btn.grid(row=4, column=0, columnspan=2, sticky="we")
-    stop_btn.grid(row=4, column=2, sticky="we", padx=8)
-    back_btn.grid(row=4, column=3, sticky="we")
+    closing = False
 
-    # -- switching screens ------------------------------------------------------
     def show(frame):
-        for f in (settings, run):
-            f.pack_forget()
-        frame.pack()
+        settings.pack_forget()
+        run.pack_forget()
+        frame.pack(fill="both", expand=True)
 
     def start():
-        if read_settings():
+        if not bot.running and read_settings():
             show(run)
-            root.attributes("-topmost", True)  # small status window stays visible
+            root.attributes("-topmost", True)
             bot.start(delay=3.0)
+            sync_controls()
 
     def back_to_settings():
         bot.stop()
         root.attributes("-topmost", False)
         show(settings)
+        key_entry.focus_set()
+        sync_controls()
 
-    closing = False
+    def pause_or_restart(delay):
+        if bot.running:
+            bot.toggle_pause()
+        else:
+            bot.start(delay=delay)
+        sync_controls()
 
     def f8():
         if closing:
             return
-        if bot.running:
-            bot.toggle_pause()
-        elif run.winfo_ismapped():
-            bot.start(delay=0.0)       # already in game, start straight away
+        if run.winfo_ismapped():
+            pause_or_restart(delay=0.0)
         else:
             start()
 
     start_btn.configure(command=start)
-    pause_btn.configure(command=lambda: bot.toggle_pause() if bot.running else bot.start(delay=3.0))
+    pause_btn.configure(command=lambda: pause_or_restart(delay=3.0))
     back_btn.configure(command=back_to_settings)
 
+    def sync_controls():
+        running = bot.running
+        stopping = running and bot.stopping
+        start_btn.state(["disabled"] if running else ["!disabled"])
+        if not run.winfo_ismapped():
+            return
+
+        status = "Stopping…" if stopping else bot.status
+        status_var.set(status)
+        if not running:
+            pause_btn.configure(text="Start (F8)")
+            dot.configure(fg=ERROR if status.startswith("Stopped, error:") else MUTED)
+        elif stopping or bot.paused or bot.break_ends:
+            pause_btn.configure(text="Resume (F8)" if bot.paused and not stopping else "Pause (F8)")
+            dot.configure(fg=WARN)
+        else:
+            pause_btn.configure(text="Pause (F8)")
+            dot.configure(fg=ACCENT)
+        pause_btn.state(["disabled"] if stopping else ["!disabled"])
+        stop_btn.state(["!disabled"] if running and not stopping else ["disabled"])
+
+        stat_vars["Casts"].set(bot.casts)
+        stat_vars["Bites"].set(bot.bites)
+        stat_vars["No bite"].set(bot.misses)
+        stat_vars["Time"].set(fmt_time(bot.elapsed))
+        info = []
+        if cfg["max_minutes"]:
+            info.append(f"Stops at {fmt_time(cfg['max_minutes'] * 60)}")
+        if cfg["breaks"] and bot.next_break is not None and bot.break_ends is None:
+            info.append(f"Next break in {fmt_time(bot.next_break - bot.elapsed)}")
+        if info:
+            info_var.set("  ·  ".join(info))
+            info_label.grid(row=3, sticky="w", pady=(3, 0))
+        else:
+            info_label.grid_remove()
+        meter["value"] = min(bot.level, 0.2)
+
     def refresh():
-        if run.winfo_ismapped():
-            status = bot.status
-            if bot.running and bot.stopping:
-                status = "Stopping..."
-            status_var.set(status)
-            if not bot.running:
-                pause_btn.configure(text="Start  (F8)")
-                dot.configure(fg=MUTED)
-            elif bot.paused or bot.break_ends:
-                pause_btn.configure(text="Resume  (F8)" if bot.paused else "Pause  (F8)")
-                dot.configure(fg=WARN)
-            else:
-                pause_btn.configure(text="Pause  (F8)")
-                dot.configure(fg=GOOD)
-            stat_vars["Casts"].set(bot.casts)
-            stat_vars["Bites"].set(bot.bites)
-            stat_vars["No bite"].set(bot.misses)
-            stat_vars["Time"].set(fmt_time(bot.elapsed))
-            info = []
-            if cfg["max_minutes"]:
-                info.append(f"Stops at {fmt_time(cfg['max_minutes'] * 60)}")
-            if cfg["breaks"] and bot.next_break is not None and bot.break_ends is None:
-                info.append(f"Next break in {fmt_time(bot.next_break - bot.elapsed)}")
-            info_var.set("   ·   ".join(info) or "Audio level")
-            meter["value"] = min(bot.level, 0.2)
-        root.after(200, refresh)
+        nonlocal refresh_timer
+        sync_controls()
+        refresh_timer = root.after(200, refresh)
+
+    refresh_timer = None
 
     def on_hotkey(k):
         if k == keyboard.Key.f8:
@@ -641,6 +702,8 @@ def run_gui():
     def on_close():
         nonlocal closing
         closing = True
+        if refresh_timer is not None:
+            root.after_cancel(refresh_timer)
         listener.stop()
         bot.stop()
         root.withdraw()
@@ -650,7 +713,6 @@ def run_gui():
     show(settings)
     refresh()
     root.mainloop()
-
 
 # --------------------------------------------------------------------------- #
 # No-window modes
