@@ -315,7 +315,7 @@ def run_gui():
     GOOD, WARN = "#22c55e", "#f59e0b"
 
     root = tk.Tk()
-    root.title("wow-fishing-auto")
+    root.title("Settings")
     root.configure(bg=BG)
     root.resizable(False, False)
 
