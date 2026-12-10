@@ -65,6 +65,69 @@ class BobberTests(unittest.TestCase):
         self.assertEqual((bot.casts, bot.misses), (2, 0))
         audio.open.assert_called_once_with()
 
+    def test_audio_continues_across_bobber_confirmation(self):
+        bot = fish.Fisher(dict(fish.DEFAULTS, settle=0))
+        bot.game_pid = 123
+        frame = np.ones((16, 16, 3), dtype=np.uint8)
+        audio = Mock()
+        audio.read_samples.side_effect = [np.full(2205, .01), np.full(2205, .02)]
+        matcher = Mock()
+        matcher.feed.side_effect = [.52, .87]
+        presses = []
+
+        def confirm(_, before, read_audio):
+            read_audio()
+            return True
+
+        def press(*_):
+            presses.append("F")
+            if len(presses) == 2:
+                bot.stop()
+            return True
+
+        with patch.object(bot, "_wait_for_game", return_value=True), patch.object(bot, "_bobber_frame", return_value=frame):
+            with patch.object(bot, "_confirm_bobber", confirm), patch.object(bot, "_press_if_active", press):
+                with patch.object(bot, "_tick", return_value=True):
+                    bot._loop(audio, Mock(), "f", matcher, .66, Mock())
+
+        self.assertEqual(presses, ["F", "F"])
+        self.assertEqual((bot.bites, bot.best_match), (1, .87))
+        matcher.reset.assert_called_once_with()
+        np.testing.assert_array_equal(matcher.feed.call_args_list[0].args[0], np.full(2205, .01))
+        np.testing.assert_array_equal(matcher.feed.call_args_list[1].args[0], np.full(2205, .02))
+        audio.discard_pending.assert_not_called()
+
+    def test_recent_match_during_confirmation_can_reel_after_confirming(self):
+        bot = fish.Fisher(dict(fish.DEFAULTS, settle=0))
+        bot.game_pid = 123
+        frame = np.ones((16, 16, 3), dtype=np.uint8)
+        audio = Mock()
+        audio.read_samples.return_value = np.full(2205, .02)
+        matcher = Mock()
+        matcher.feed.return_value = .88
+        presses = []
+
+        def confirm(_, before, read_audio):
+            self.assertEqual(len(presses), 1)
+            read_audio()
+            self.assertEqual(len(presses), 1)
+            return True
+
+        def press(*_):
+            presses.append("F")
+            if len(presses) == 2:
+                bot.stop()
+            return True
+
+        with patch.object(bot, "_wait_for_game", return_value=True), patch.object(bot, "_bobber_frame", return_value=frame):
+            with patch.object(bot, "_confirm_bobber", confirm), patch.object(bot, "_press_if_active", press):
+                with patch.object(bot, "_tick", return_value=True):
+                    bot._loop(audio, Mock(), "f", matcher, .66, Mock())
+
+        self.assertEqual(presses, ["F", "F"])
+        self.assertEqual(bot.bites, 1)
+        audio.read_samples.assert_called_once_with()
+
     def test_no_bobber_stops_after_three_unconfirmed_casts(self):
         with self.assertRaisesRegex(RuntimeError, "No gold bobber gear after 3 attempts"):
             run_loop([False, False, False])

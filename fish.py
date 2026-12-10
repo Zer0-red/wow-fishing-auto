@@ -33,6 +33,7 @@ from splash_references import gear_templates, original_splash_clips
 SAMPLE_RATE = 48000
 CHUNK_SEC = 0.05  # 50 ms audio blocks
 BOBBER_TIMEOUT = 4.0
+RECENT_BITE_SECONDS = 0.8
 MAX_UNCONFIRMED_CASTS = 3
 SETTINGS_FILE = Path(__file__).with_name("settings.json")
 SPLASH_CACHE = Path(__file__).with_name(".splash-clips")
@@ -246,6 +247,7 @@ class Fisher:
         self.status = "Stopped"
         self.casts = self.bites = self.misses = 0
         self.level = 0.0
+        self.best_match = None
         self.elapsed = 0.0          # fishing time, not counting pauses
         self.next_break = None      # in `elapsed` seconds
         self.break_ends = None      # wall clock, while on a break
@@ -444,10 +446,23 @@ class Fisher:
                 continue
             self.casts += 1
             t_cast = time.time()
+            self.best_match = None
+            if matcher is not None:
+                matcher.reset()
+                detector = matcher
+            else:
+                detector = SplashDetector(c["ratio"], c["min_level"])
+            early_bite_at = None
             if bobber is not None:
-                confirmed = self._confirm_bobber(bobber, before)
+                def read_during_check():
+                    nonlocal early_bite_at
+                    if self._read_cast_audio(audio, detector, threshold, t_cast):
+                        early_bite_at = time.monotonic()
+
+                confirmed = self._confirm_bobber(bobber, before, read_during_check)
                 if not confirmed:
                     self.elapsed += time.time() - t_cast
+                    self.level = 0.0
                     if confirmed is None:
                         continue  # Stop, pause or focus loss: no automatic retry decision.
                     unconfirmed += 1
@@ -457,8 +472,11 @@ class Fisher:
                     self._tick(between(c["recast_min"], c["recast_max"]))
                     continue
                 unconfirmed = 0
-                audio.discard_pending()
-            caught, retry = self._listen_for_bite(audio, matcher, threshold, t_cast)
+            recent_bite = early_bite_at is not None and time.monotonic() - early_bite_at <= RECENT_BITE_SECONDS
+            if recent_bite:
+                caught, retry = True, False
+            else:
+                caught, retry = self._listen_for_bite(audio, detector, threshold, t_cast)
             if not keep_capture_open:
                 audio.close()
                 recorder_open = False
@@ -474,7 +492,10 @@ class Fisher:
             if caught:
                 self.bites += 1
                 self.status = "Splash! Reeling in"
-                if not self._tick(between(c["reaction_min"], c["reaction_max"])):
+                reaction = between(c["reaction_min"], c["reaction_max"])
+                if recent_bite:
+                    reaction = max(0.0, reaction - (time.monotonic() - early_bite_at))
+                if not self._tick(reaction):
                     continue
                 if not self._press_if_active(controller, key):
                     continue
@@ -503,7 +524,7 @@ class Fisher:
             raise RuntimeError("The WoW window appears blank. Try windowed or borderless mode.")
         return frame
 
-    def _confirm_bobber(self, matcher, before):
+    def _confirm_bobber(self, matcher, before, read_audio=None):
         deadline = time.monotonic() + BOBBER_TIMEOUT
         last = None
         while not (self.paused or self.stopping):
@@ -525,17 +546,31 @@ class Fisher:
             if found and last and abs(found.x - last.x) + abs(found.y - last.y) <= found.size:
                 return True
             last = found
-            time.sleep(0.15)
+            if read_audio is None:
+                time.sleep(0.15)
+            else:
+                next_frame = time.monotonic() + 0.15
+                while time.monotonic() < next_frame and not (self.paused or self.stopping):
+                    read_audio()
         return None
 
-    def _listen_for_bite(self, audio, matcher, threshold, t_cast):
+    def _read_cast_audio(self, audio, detector, threshold, t_cast):
+        samples = audio.read_samples()
+        if self.stopping or self.paused or self.retry_requested:
+            return False
+        self.level = rms(samples)
+        if time.time() - t_cast < self.cfg["settle"]:
+            return False  # Ignore the cast and the initial plop.
+        if threshold is None:
+            return detector.feed(self.level)
+        score = detector.feed(samples)
+        if score is not None and (self.best_match is None or score > self.best_match):
+            self.best_match = score
+        return score is not None and score >= threshold
+
+    def _listen_for_bite(self, audio, detector, threshold, t_cast):
         c = self.cfg
         caught = False
-        if matcher is not None:
-            matcher.reset()
-        else:
-            volume_detector = SplashDetector(c["ratio"], c["min_level"])
-
         self.status = "Cast sent..."
         with self.input_lock:
             self.listening = True
@@ -544,19 +579,9 @@ class Fisher:
             while time.time() - t_cast < c["timeout"]:
                 if self.stopping or self.paused or self.retry_requested:
                     break
-                samples = audio.read_samples()
-                if self.retry_requested:
-                    break
-                self.level = rms(samples)
-                if time.time() - t_cast < c["settle"]:
-                    continue
+                caught = self._read_cast_audio(audio, detector, threshold, t_cast)
                 remaining = max(0, c["timeout"] - (time.time() - t_cast))
                 self.status = f"Waiting for a bite ({remaining:.0f}s) · F9 retry"
-                if matcher is None:
-                    caught = volume_detector.feed(self.level)
-                else:
-                    score = matcher.feed(samples)
-                    caught = score is not None and score >= threshold
                 if caught:
                     break
         finally:
@@ -909,6 +934,8 @@ def run_gui():
         stat_vars["Timeouts"].set(bot.misses)
         stat_vars["Time"].set(fmt_time(bot.elapsed))
         info = []
+        if bot.best_match is not None:
+            info.append(f"Best splash match {bot.best_match:.2f} / {float(cfg['match_threshold']):.2f}")
         if cfg["max_minutes"]:
             info.append(f"Stops at {fmt_time(cfg['max_minutes'] * 60)}")
         if cfg["breaks"] and bot.next_break is not None and bot.break_ends is None:

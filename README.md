@@ -110,8 +110,9 @@ Other modes:
   On Windows, it shows the best match score across the active references.
 - `python fish.py --cli` runs without the window, using the saved settings.
 
-On Windows, see the live match scores in calibration mode. Lower the match
-threshold to accept weaker matches or raise it if similar sounds trigger it.
+On Windows, the status view shows the best match score for the current cast
+alongside its threshold. Calibration mode shows individual scores. Lower the
+match threshold to accept weaker matches or raise it if similar sounds trigger it.
 On Linux and macOS, the Sensitivity field controls the volume threshold.
 
 ## Platforms
