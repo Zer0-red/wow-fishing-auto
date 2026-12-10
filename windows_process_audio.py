@@ -176,6 +176,14 @@ class ProcessLoopbackSource:
     def __exit__(self, *exc: object) -> None:
         self._backend.close()
 
+    def discard_pending(self) -> None:
+        """Drop queued samples without waiting for any new audio."""
+        self._pending = np.empty(0, dtype=np.float32)
+        deadline = time.monotonic() + 0.25
+        while self._backend.read_packet(wait=False) is not None:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("The recorder could not clear previous cast audio")
+
     def record(self, numframes: int) -> np.ndarray:
         deadline = time.monotonic() + numframes / CAPTURE_RATE
         while len(self._pending) < numframes:
@@ -360,12 +368,14 @@ class _ComLoopback:
         _check(_method(self._client, 10, ctypes.HRESULT)(self._client), "IAudioClient::Start")
         self._started = True
 
-    def read_packet(self) -> bytes | None:
+    def read_packet(self, *, wait: bool = True) -> bytes | None:
         """One capture packet as raw 44100 Hz stereo int16 bytes, or None when nothing arrived."""
         frames = c_uint32()
         next_packet_size = _method(self._capture, 5, ctypes.HRESULT, POINTER(c_uint32))
         _check(next_packet_size(self._capture, byref(frames)), "IAudioCaptureClient::GetNextPacketSize")
         if not frames.value:
+            if not wait:
+                return None
             if ctypes.windll.kernel32.WaitForSingleObject(self._event, 50) == 0xFFFFFFFF:
                 raise RuntimeError("Windows could not wait for audio")
             _check(next_packet_size(self._capture, byref(frames)), "IAudioCaptureClient::GetNextPacketSize")

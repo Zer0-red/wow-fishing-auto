@@ -382,6 +382,8 @@ class Fisher:
             self.level = 0.0
 
     def _loop(self, audio, controller, key, matcher, threshold):
+        keep_capture_open = self.game_pid is not None
+        recorder_open = False
         while not self.stopping:
             self._wait_while_paused()
             if self.stopping:
@@ -403,11 +405,18 @@ class Fisher:
 
             if not self._wait_for_game():
                 continue
-            # Verify that capture works before sending a cast key.
-            self.status = "Opening audio recorder..."
-            audio.open()
+            # Verify that capture works before the first cast. Keep the
+            # process stream open so subsequent casts avoid WASAPI activation.
+            if not recorder_open:
+                self.status = "Opening audio recorder..."
+                audio.open()
+                recorder_open = True
+            else:
+                audio.discard_pending()
             if not self._press_if_active(controller, key):
-                audio.close()
+                if not keep_capture_open:
+                    audio.close()
+                    recorder_open = False
                 continue
             self.casts += 1
             t_cast = time.time()
@@ -432,7 +441,9 @@ class Fisher:
                     caught = score is not None and score >= threshold
                 if caught:
                     break
-            audio.close()
+            if not keep_capture_open:
+                audio.close()
+                recorder_open = False
             self.elapsed += time.time() - t_cast
             self.level = 0.0
             if self.stopping or self.paused:
@@ -446,8 +457,10 @@ class Fisher:
                     continue
                 if not self._press_if_active(controller, key):
                     continue
+                self.status = "Waiting for loot..."
                 if not self._tick(between(c["loot_min"], c["loot_max"])):
                     continue
+                self.status = "Preparing next cast..."
             else:
                 self.misses += 1
                 self.status = "No bite, recasting"

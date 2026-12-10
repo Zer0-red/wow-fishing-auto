@@ -92,6 +92,9 @@ are saved to `settings.json`.
   still count as a match. **Bites** counts audio detections.
 - **Linux and macOS audio:** the volume detector still listens to the selected
   output device, so other apps on that device can trigger detections.
+- **Recast timing:** on Windows the recorder stays open between casts. After a
+  detected bite, the status shows **Waiting for loot…** and then **Preparing
+  next cast…** for the two configured delays.
 - **Audio problems:** the session stops and shows an error when the output
   device fails or the recorder stops responding. F10 can stop the session
   while it is waiting for audio. Start a new session to retry.
