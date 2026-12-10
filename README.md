@@ -96,8 +96,11 @@ are saved to `settings.json`.
 - **Recast timing:** on Windows the recorder stays open between casts. After a
   detected bite, the status shows **Waiting for loot…** and then **Preparing
   next cast…** for the two configured delays. If you see that no bobber went out,
-  the Windows bobber check normally retries in about 4 seconds. It stops the
-  session after three unsuccessful attempts. If your game view hides the gold
+  the Windows bobber check normally retries in about 4 seconds. After reeling,
+  it waits for the last confirmed bobber to disappear before casting again.
+  If that bobber remains visible for 4 seconds, it stops so you can check looting.
+  The check uses multiple icon sizes and tolerates a briefly missed frame.
+  It stops the session after three unconfirmed cast attempts. If your game view hides the gold
   interact gear or capture is blank, try windowed or borderless mode or turn
   the check off. You can also press **F9** during the splash wait to retry.
   **Attempts** counts cast key presses. **Timeouts** counts waits with no splash match.
