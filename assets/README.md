@@ -1,0 +1,7 @@
+# Interface artwork
+
+`fantasy-frame.webp` is original artwork generated for this project's desktop interface with OpenAI ImageGen. The source was packaged as a quality-94 WebP for a smaller download.
+
+Generation prompt:
+
+Create an original raster UI asset for a compact fantasy desktop settings panel, landscape 4:3 aspect ratio. A straight-on rectangular ornamental frame with a thin antique-gold and dark bronze sculpted border, restrained angular leaf-like filigree at the four corners, one small luminous cyan faceted gem precisely at the top center and a much smaller cyan accent precisely at bottom center. The frame must fit entirely inside the image. Outer silhouette rectangular, modest corner flourishes, no giant spikes, no circles cut out of corners. Border occupies only outer 8 percent of width and height, keep remaining center a uniform very dark blue-charcoal stone surface with barely visible texture so real interface text remains perfectly readable. Polished hand-painted fantasy game interface artwork with subtle bevel lighting and tiny worn gold details. All artwork only in frame, huge unadorned central negative space. No text, no symbols, no logos, no buttons, no copyright characters, no outside scenery, no watermark. Original design distinct from any existing game's frame. Purpose: a functional app panel background stretched behind real controls, with calm center and intricate narrow trim.
