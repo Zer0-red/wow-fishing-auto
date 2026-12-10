@@ -60,7 +60,9 @@ class TestSplash(unittest.TestCase):
         # Reproduce the same sample-rate conversion for a 48 kHz reference.
         samples = sound(48000)
         indices = np.arange(round(len(samples) * CAPTURE_RATE / 48000)) * 48000 / CAPTURE_RATE
-        live = np.interp(indices, np.arange(len(samples)), samples) * .28
+        # Replay the splash at roughly -28 dB, quantized like WASAPI's 16-bit stream.
+        live = np.interp(indices, np.arange(len(samples)), samples) * .04
+        live = np.round(live * 32768) / 32768
         for offset in (130, 501, 2679):
             signal = np.concatenate((np.zeros(offset), live, np.zeros(3000)))
             self.assertGreater(best_score(matcher, signal), .86)
