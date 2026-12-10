@@ -26,17 +26,17 @@ from collections import deque
 from pathlib import Path
 
 import numpy as np
-import soundcard as sc
-from pynput import keyboard
+from audio_capture import AudioCapture, CaptureStopped, open_loopback, rms
 
 SAMPLE_RATE = 48000
 CHUNK_SEC = 0.05  # 50 ms audio blocks
 SETTINGS_FILE = Path(__file__).with_name("settings.json")
+DEFAULT_GAME_WINDOW = "World of Warcraft"
 
 DEFAULTS = {
     "key": "f",
     "device": "",
-    "game_window": "World of Warcraft",  # only press keys while this is the active window
+    "game_window": DEFAULT_GAME_WINDOW,  # only press keys while this is the active window
     # timing (seconds)
     "reaction_min": 0.1, "reaction_max": 0.8,   # splash -> press F
     "recast_min": 0.2, "recast_max": 0.6,       # pause before the next cast
@@ -62,6 +62,9 @@ def load_settings():
                         if k in DEFAULTS})
         except (ValueError, OSError):
             pass
+    # Older settings allowed an empty title to turn off the Windows guard.
+    title = cfg["game_window"]
+    cfg["game_window"] = title.strip() if isinstance(title, str) and title.strip() else DEFAULT_GAME_WINDOW
     return cfg
 
 
@@ -87,14 +90,15 @@ def fmt_time(seconds):
 # --------------------------------------------------------------------------- #
 # Keyboard
 # --------------------------------------------------------------------------- #
-kb = keyboard.Controller()
-
-
 def parse_key(name):
     """'f' -> 'f', 'space' -> Key.space, 'f5' -> Key.f5."""
     name = name.strip().lower()
     if len(name) == 1:
         return name
+    if name in {"f8", "f10"}:
+        raise ValueError(f"{name.upper()} is reserved for session controls")
+    from pynput import keyboard
+
     try:
         return getattr(keyboard.Key, name)
     except AttributeError:
@@ -109,51 +113,37 @@ def active_window_title():
     if sys.platform != "win32":
         return None
     import ctypes
+    from ctypes import wintypes
+
     user32 = ctypes.windll.user32
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowTextLengthW.argtypes = (wintypes.HWND,)
+    user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
     hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
     length = user32.GetWindowTextLengthW(hwnd)
+    if not length:
+        return None
     buf = ctypes.create_unicode_buffer(length + 1)
-    user32.GetWindowTextW(hwnd, buf, length + 1)
-    return buf.value
+    return buf.value if user32.GetWindowTextW(hwnd, buf, len(buf)) else None
 
 
 def game_focused(cfg):
-    """True if the game is the active window (always True where we can't tell)."""
-    title = active_window_title()
-    if title is None or not cfg.get("game_window"):
+    """On Windows, allow input only when the configured title matches."""
+    if sys.platform != "win32":
         return True
-    return title.strip().lower() == cfg["game_window"].strip().lower()
-
-
-def press(key):
-    """Press and release with a small, slightly random hold time."""
-    kb.press(key)
-    time.sleep(random.uniform(0.04, 0.09))
-    kb.release(key)
+    target = cfg.get("game_window")
+    title = active_window_title()
+    return bool(
+        isinstance(target, str) and target.strip()
+        and title and title.strip().casefold() == target.strip().casefold()
+    )
 
 
 # --------------------------------------------------------------------------- #
 # Audio
 # --------------------------------------------------------------------------- #
-def open_loopback(device_name=""):
-    """Return a 'microphone' that records what the speakers are playing."""
-    speaker = sc.default_speaker()
-    if device_name:
-        matches = [s for s in sc.all_speakers() if device_name.lower() in s.name.lower()]
-        if not matches:
-            names = ", ".join(s.name for s in sc.all_speakers())
-            raise RuntimeError(f"No output device matching {device_name!r}. Available: {names}")
-        speaker = matches[0]
-    return speaker.name, sc.get_microphone(id=str(speaker.name), include_loopback=True)
-
-
-def rms(block):
-    """Loudness of an audio block (0.0 - ~1.0)."""
-    if block.ndim > 1:
-        block = block.mean(axis=1)
-    return float(np.sqrt(np.mean(np.square(block))) + 1e-9)
-
-
 class SplashDetector:
     """
     Fires when loudness jumps well above the recent background level.
@@ -199,7 +189,8 @@ class Fisher:
         self.elapsed = 0.0          # fishing time, not counting pauses
         self.next_break = None      # in `elapsed` seconds
         self.break_ends = None      # wall clock, while on a break
-        self.listening_since = None  # wall clock of the last audio read while listening
+        self.input_lock = threading.Lock()
+        self.started = threading.Event()
 
     # -- control ------------------------------------------------------------
     @property
@@ -215,13 +206,29 @@ class Fisher:
         self.next_break = None
         self.thread = threading.Thread(target=self._run, args=(delay,), daemon=True)
         self.thread.start()
+        self.started.set()
 
     def toggle_pause(self):
-        if self.running:
-            self.paused = not self.paused
+        with self.input_lock:
+            if self.running and not self.stopping:
+                self.paused = not self.paused
 
     def stop(self):
-        self.stopping = True
+        with self.input_lock:
+            self.stopping = True
+
+    def _press_if_active(self, controller, key):
+        # Stop and Pause share this lock with key-down. Always release a key
+        # already pressed, even if the session stops during the hold.
+        with self.input_lock:
+            if self.stopping or self.paused or not game_focused(self.cfg):
+                return False
+            controller.press(key)
+        try:
+            time.sleep(random.uniform(0.04, 0.09))
+        finally:
+            controller.release(key)
+        return True
 
     # -- timing helpers -----------------------------------------------------
     def _tick(self, seconds):
@@ -266,24 +273,31 @@ class Fisher:
     # -- main loop ----------------------------------------------------------
     def _run(self, delay):
         try:
-            self._loop(delay)
-            self.status = "Time limit reached" if self.status == "Time limit reached" else "Stopped"
-        except Exception as e:  # audio device gone, driver error, ...
+            from pynput import keyboard
+
+            key = parse_key(self.cfg["key"])
+            controller = keyboard.Controller()
+            frames = int(SAMPLE_RATE * CHUNK_SEC)
+            self.status = "Starting audio..."
+            with AudioCapture(self.cfg["device"], SAMPLE_RATE, frames, lambda: self.stopping) as audio:
+                audio.wait_ready()
+                self._loop(delay, audio, controller, key)
+            if self.status != "Time limit reached":
+                self.status = "Stopped"
+        except CaptureStopped:
+            self.status = "Stopped"
+        except Exception as e:
             self.status = f"Stopped, error: {e}"
         finally:
-            self.listening_since = None
             self.level = 0.0
 
-    def _loop(self, delay):
-        key = parse_key(self.cfg["key"])
-        name, mic = open_loopback(self.cfg["device"])
+    def _loop(self, delay, audio, controller, key):
 
         end = time.time() + delay
         while time.time() < end and not self.stopping:
             self.status = f"Starting in {end - time.time():.0f}s, click into WoW..."
             time.sleep(0.1)
 
-        frames = int(SAMPLE_RATE * CHUNK_SEC)
         while not self.stopping:
             self._wait_while_paused()
             if self.stopping:
@@ -305,28 +319,26 @@ class Fisher:
 
             # 1. cast, only if the game is the active window.
             #    Open the recorder fresh so no stale audio is buffered.
-            if not self._wait_for_game():
+            if not self._wait_for_game() or not self._press_if_active(controller, key):
                 continue
-            press(key)
             self.casts += 1
             t_cast = time.time()
             caught = False
-            with mic.recorder(samplerate=SAMPLE_RATE, blocksize=frames) as rec:
-                det = SplashDetector(c["ratio"], c["min_level"])
-                self.status = "Casting..."
-                # 2. listen for the splash
-                while time.time() - t_cast < c["timeout"]:
-                    if self.stopping or self.paused:
-                        break
-                    self.listening_since = time.time()
-                    self.level = rms(rec.record(numframes=frames))
-                    if time.time() - t_cast < c["settle"]:
-                        continue  # ignore the cast sound and bobber plop
-                    self.status = f"Waiting for a bite ({c['timeout'] - (time.time() - t_cast):.0f}s)"
-                    if det.feed(self.level):
-                        caught = True
-                        break
-            self.listening_since = None
+            self.status = "Opening audio recorder..."
+            audio.open()
+            det = SplashDetector(c["ratio"], c["min_level"])
+            self.status = "Casting..."
+            while time.time() - t_cast < c["timeout"]:
+                if self.stopping or self.paused:
+                    break
+                self.level = audio.read_level()
+                if time.time() - t_cast < c["settle"]:
+                    continue  # ignore the cast sound and bobber plop
+                self.status = f"Waiting for a bite ({c['timeout'] - (time.time() - t_cast):.0f}s)"
+                if det.feed(self.level):
+                    caught = True
+                    break
+            audio.close()
             self.elapsed += time.time() - t_cast
             self.level = 0.0
             if self.stopping or self.paused:
@@ -338,9 +350,8 @@ class Fisher:
                 self.status = "Splash! Reeling in"
                 if not self._tick(between(c["reaction_min"], c["reaction_max"])):
                     continue
-                if not game_focused(c):
-                    continue  # you tabbed out: don't type F into another app
-                press(key)
+                if not self._press_if_active(controller, key):
+                    continue
                 if not self._tick(between(c["loot_min"], c["loot_max"])):
                     continue
             else:
@@ -356,6 +367,7 @@ class Fisher:
 def run_gui():
     import tkinter as tk
     from tkinter import ttk
+    from pynput import keyboard
 
     cfg = load_settings()
     bot = Fisher(cfg)
@@ -443,7 +455,8 @@ def run_gui():
     row(s, 2, "Stop after", "max_minutes", "min  (0 = never)")
     ttk.Label(s, text="Only press keys in", style="Card.TLabel").grid(row=3, column=0, sticky="w", pady=3)
     win_var = tk.StringVar(value=cfg["game_window"])
-    ttk.Entry(s, textvariable=win_var, width=22).grid(row=3, column=1, columnspan=4, sticky="w")
+    win_entry = ttk.Entry(s, textvariable=win_var, width=22)
+    win_entry.grid(row=3, column=1, columnspan=4, sticky="w")
 
     b = card(left, "Breaks")
     b.pack(fill="x", pady=(10, 0))
@@ -506,13 +519,18 @@ def run_gui():
         key = key_var.get().strip()
         try:
             parse_key(key)
-        except ValueError:
-            problems.append(f"unknown key {key!r}")
+        except ValueError as e:
+            problems.append(str(e))
+        title = win_var.get().strip()
+        win_entry.configure(style="TEntry")
+        if sys.platform == "win32" and not title:
+            win_entry.configure(style="Bad.TEntry")
+            problems.append("enter the title of the WoW window")
         if problems:
             error_var.set("Check the red fields: " + problems[0])
             return False
         error_var.set("")
-        cfg.update(values, key=key, breaks=brk_var.get(), game_window=win_var.get().strip())
+        cfg.update(values, key=key, breaks=brk_var.get(), game_window=title or DEFAULT_GAME_WINDOW)
         save_settings(cfg)
         return True
 
@@ -561,7 +579,11 @@ def run_gui():
         root.attributes("-topmost", False)
         show(settings)
 
+    closing = False
+
     def f8():
+        if closing:
+            return
         if bot.running:
             bot.toggle_pause()
         elif run.winfo_ismapped():
@@ -578,8 +600,6 @@ def run_gui():
             status = bot.status
             if bot.running and bot.stopping:
                 status = "Stopping..."
-            elif bot.listening_since and time.time() - bot.listening_since > 2:
-                status = "Audio isn't responding..."
             status_var.set(status)
             if not bot.running:
                 pause_btn.configure(text="Start  (F8)")
@@ -609,11 +629,22 @@ def run_gui():
         elif k == keyboard.Key.f10:
             bot.stop()
 
-    keyboard.Listener(on_press=on_hotkey, daemon=True).start()
+    listener = keyboard.Listener(on_press=on_hotkey, daemon=True)
+    listener.start()
+
+    def finish_close():
+        if bot.running:
+            root.after(50, finish_close)
+        else:
+            root.destroy()
 
     def on_close():
+        nonlocal closing
+        closing = True
+        listener.stop()
         bot.stop()
-        root.destroy()
+        root.withdraw()
+        finish_close()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
     show(settings)
@@ -625,6 +656,8 @@ def run_gui():
 # No-window modes
 # --------------------------------------------------------------------------- #
 def run_cli():
+    from pynput import keyboard
+
     cfg = load_settings()
     bot = Fisher(cfg)
 
@@ -638,15 +671,17 @@ def run_cli():
     print(f"Using {SETTINGS_FILE.name if SETTINGS_FILE.exists() else 'default settings'}.")
     print("Click into WoW, then press F8 to start. F8 pauses, F10 stops.")
     try:
-        while not bot.running:
-            time.sleep(0.1)
+        while not bot.started.wait(0.1):
+            pass
         while bot.running:
             print(f"\r{bot.status:<45} casts {bot.casts}  bites {bot.bites}  "
                   f"no bite {bot.misses}  {fmt_time(bot.elapsed)}   ", end="", flush=True)
             time.sleep(0.25)
     except KeyboardInterrupt:
         bot.stop()
-    print(f"\nDone. {bot.casts} casts, {bot.bites} bites.")
+        if bot.thread is not None:
+            bot.thread.join(2)
+    print(f"\n{bot.status}. {bot.casts} casts, {bot.bites} bites.")
 
 
 def calibrate():

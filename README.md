@@ -55,7 +55,7 @@ be the focused window while it runs. Settings are saved to `settings.json`.
 
 | setting | default | what it does |
 |---|---|---|
-| Fishing key | `f` | key to press (`f`, `space`, `f5`, ...) |
+| Fishing key | `f` | key to press (`f`, `space`, `f5`, ...). F8 and F10 are reserved for session controls. |
 | Stop after | 0 (never) | stop after this many minutes of fishing |
 | Only press keys in | `World of Warcraft` | title of the game window; keys are only sent while it's the active window |
 | Take breaks | off | take a random break now and then |
@@ -69,18 +69,18 @@ be the focused window while it runs. Settings are saved to `settings.json`.
 | Ignore sounds below | 0.02 | ignore anything quieter than this |
 
 ### Safety
-- **Alt-Tab safe (Windows):** keys are only sent while the window named in
-  "Only press keys in" is active. Tab out and it waits, showing "click into
-  World of Warcraft"; tab back in and it carries on. A bite that comes while
-  you're tabbed out is skipped instead of typing F into another app. (On Linux
-  and macOS the check isn't available, so keep the game focused.)
+- **Window focus (Windows):** before each key press, the script checks that
+  the active window's title matches "Only press keys in". The title is required
+  on Windows. The script waits before casting if the title doesn't match and
+  resumes when it matches again. It skips reeling if the title doesn't match
+  at that point. On Linux and macOS, keep the game focused yourself.
 - **Other sounds:** it listens to everything your PC plays, so a loud
-  notification can look like a splash. Short pings (under 0.1 s) are ignored,
-  but it's best to mute Discord/Windows notification sounds while fishing. The
-  counter says **Bites** (splashes heard), not fish caught, since the script
-  can't see the loot.
-- **Audio problems:** if the audio device stops working it stops and shows the
-  error. If audio freezes, the status says "Audio isn't responding".
+  notification can look like a splash. The detector requires two consecutive
+  loud audio blocks. A short sound that spans both blocks can still count.
+  **Bites** counts audio detections.
+- **Audio problems:** the session stops and shows an error when the output
+  device fails or the recorder stops responding. F10 can stop the session
+  while it is waiting for audio. Start a new session to retry.
 
 Other modes:
 - `python fish.py --calibrate` prints live audio levels and marks each detected
@@ -91,7 +91,7 @@ Other modes:
 too early, raise it.
 
 ## Platforms
-- **Windows**: works out of the box.
+- **Windows**: uses SoundCard's WASAPI loopback. The game must play through the selected output device.
 - **Linux**: works with PulseAudio or PipeWire. You may need `python3-tk`.
 - **macOS**: there's no system loopback, so you need a virtual audio device
   such as BlackHole.
