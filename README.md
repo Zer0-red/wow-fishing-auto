@@ -10,7 +10,7 @@ sound and loots the fish. So this script only has to **press F when the splash
 happens**:
 
 1. press **F** (the addon casts)
-2. detect the splash in the game audio (on Windows, by matching a local reference WAV)
+2. detect the splash in the game audio (on Windows, by matching reference clips)
 3. wait a random 0.1–0.8 s, then press **F** (the addon reels in and loots)
 4. no splash before the cast runs out? Nothing bit, so recast
 5. take a random break now and then, and stop after a set time (both optional)
@@ -25,7 +25,8 @@ on top of the game:
 
 ## What it does *not* do
 It never reads or writes game memory, never injects anything into the game,
-never reads the screen and never uses the network. It only:
+and never reads the screen. On Windows, the default reference set is downloaded
+from GitHub on first use and cached locally. During fishing the app only:
 - listens to the WoW process on Windows or the selected output device on Linux and macOS,
 - presses one key, as if you typed it, and
 - on Windows, checks the title of the active window (the text in its title
@@ -51,9 +52,12 @@ pip install -r requirements.txt
 ```
 python fish.py
 ```
-On Windows, click **Choose WAV…** in **Detection** and select a recording of one
-clean splash. Use a 16-bit PCM WAV with one or two channels. Trim nearby sounds
-such as casting, music, or voice chat. The file stays on your computer.
+On Windows, the four splash clips from
+[wow-fishing-forever](https://github.com/rsamf/wow-fishing-forever/tree/b1b88a35c9d2446806e1c8e2bbce3db85844f1c2/src/wowfish/assets/clips)
+are selected by default. The first start downloads them to the local
+`.splash-clips` cache. Later starts use the cached copies. **Choose WAV…**
+can override the set with your own 16-bit PCM WAV, and **Use originals**
+restores the default. You can use a local WAV if GitHub is unavailable.
 
 Review your settings and press **Start fishing**. Click into WoW when prompted
 so the app can select and verify its process before opening the recorder. **F8**
@@ -72,7 +76,7 @@ are saved to `settings.json`.
 | After a bite | 1.2 to 2 s | random wait while the addon loots |
 | Before recasting | 0.2 to 0.6 s | random pause before each new cast |
 | No-bite timeout | 22 s | no splash by then means no fish, so recast |
-| Match threshold (Windows) | 0.86 | similarity required to count a splash. Higher values require a closer match |
+| Match threshold (Windows) | 0.66 | similarity required to count a splash. Higher values require a closer match |
 | Sensitivity (Linux/macOS) | 4× | how much louder than the background a splash must be |
 | Ignore sounds below (Linux/macOS) | 0.02 | ignore anything quieter than this |
 
@@ -94,7 +98,7 @@ are saved to `settings.json`.
 
 Other modes:
 - `python fish.py --calibrate` prints live audio levels without pressing keys.
-  On Windows, it shows match scores when a reference WAV is saved.
+  On Windows, it shows the best match score across the active references.
 - `python fish.py --cli` runs without the window, using the saved settings.
 
 On Windows, see the live match scores in calibration mode. Lower the match

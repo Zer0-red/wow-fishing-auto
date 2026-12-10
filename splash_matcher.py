@@ -31,6 +31,7 @@ from __future__ import annotations
 import wave
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -161,15 +162,22 @@ def score_sequence(feats: np.ndarray, fp: Fingerprint) -> np.ndarray:
 class SplashMatcher:
     """Stream mono audio into the upstream log-mel fingerprint scorer."""
 
-    def __init__(self, path, sample_rate):
+    def __init__(self, references, sample_rate, *, trim_reference=True):
         self.params = DEFAULT_MEL
         if sample_rate not in (self.params.sample_rate, self.params.sample_rate * 2):
             raise ValueError("Splash matching requires 22.05 or 44.1 kHz audio.")
         self.downsample = sample_rate != self.params.sample_rate
-        self.fingerprint = build_fingerprint(str(path), self._load_reference(path), self.params)
+        paths = (references,) if isinstance(references, (str, Path)) else tuple(references)
+        if not paths:
+            raise ValueError("At least one splash reference is required.")
+        self.fingerprints = tuple(
+            build_fingerprint(Path(path).name, self._load_reference(path, trim_reference), self.params)
+            for path in paths
+        )
+        self.history_size = max(fp.length for fp in self.fingerprints) - 1
         self.reset()
 
-    def _load_reference(self, path):
+    def _load_reference(self, path, trim_reference):
         try:
             with wave.open(str(path), "rb") as wav:
                 rate, channels, count = wav.getframerate(), wav.getnchannels(), wav.getnframes()
@@ -189,6 +197,9 @@ class SplashMatcher:
         peak = np.max(np.abs(mono))
         if peak < 0.001:
             raise ValueError("The splash WAV is silent or too quiet.")
+        if not trim_reference:
+            # The bundled upstream clips are already aligned to their onset.
+            return np.asarray(mono, dtype=np.float32)
         active = np.flatnonzero(np.abs(mono) >= peak * 0.06)
         first = max(0, active[0] - self.params.hop)
         end = min(len(mono), active[-1] + self.params.hop)
@@ -216,7 +227,11 @@ class SplashMatcher:
             return None
         self._samples = self._samples[len(new) * self.params.hop:]
         features = np.concatenate((self._features, new))
-        self._features = features[-(self.fingerprint.length - 1):]
-        scores = score_sequence(features, self.fingerprint)
-        best = float(scores.max())
+        self._features = features[-self.history_size:]
+        best = NO_SCORE
+        for fp in self.fingerprints:
+            count = min(len(new), len(features) - fp.length + 1)
+            if count > 0:
+                scores = score_sequence(features[-(count + fp.length - 1):], fp)
+                best = max(best, float(scores[-count:].max()))
         return best if best > NO_SCORE else None

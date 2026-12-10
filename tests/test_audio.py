@@ -1,3 +1,5 @@
+import hashlib
+import io
 import os
 import pathlib
 import sys
@@ -10,6 +12,7 @@ import numpy as np
 
 from audio_capture import AudioCapture, _capture_audio
 from splash_matcher import SplashMatcher
+from splash_references import original_splash_clips
 from windows_process_audio import CAPTURE_RATE, ProcessLoopbackSource, activation_params
 
 
@@ -69,6 +72,37 @@ class TestSplash(unittest.TestCase):
         self.assertEqual(best_score(matcher, np.zeros(CAPTURE_RATE)), -1)
         dither = np.random.default_rng(42).integers(-1, 2, CAPTURE_RATE) / 32768
         self.assertEqual(best_score(matcher, dither), -1)
+
+    def test_matcher_accepts_more_than_one_reference(self):
+        second = self.sample.with_name("second.wav")
+        reference = sound(CAPTURE_RATE, "noise")
+        wavfile(second, reference, CAPTURE_RATE)
+        matcher = SplashMatcher((self.sample, second), CAPTURE_RATE, trim_reference=False)
+        signal = np.concatenate((np.zeros(901), reference * .55, np.zeros(2205)))
+        self.assertLess(best_score(SplashMatcher(self.sample, CAPTURE_RATE), signal), .66)
+        self.assertGreater(best_score(matcher, signal), .66)
+
+    def test_reference_download_checks_hash_and_reuses_cache(self):
+        data = self.sample.read_bytes()
+        oid = hashlib.sha1(f"blob {len(data)}\0".encode("ascii") + data).hexdigest()
+        manifest = (("fishbite.wav", len(data), oid),)
+        cache = self.sample.parent / "cache"
+
+        with patch("splash_references._CLIPS", manifest):
+            with patch("splash_references.urlopen", return_value=io.BytesIO(b"x" * len(data))):
+                with self.assertRaisesRegex(RuntimeError, "did not match"):
+                    original_splash_clips(cache)
+                self.assertFalse((cache / "fishbite.wav").exists())
+
+            with patch("splash_references.urlopen", side_effect=lambda *a, **k: io.BytesIO(data)) as get:
+                path, = original_splash_clips(cache)
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(original_splash_clips(cache), (path,))
+                get.assert_called_once()
+                path.write_bytes(b"damaged")
+                original_splash_clips(cache)
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(get.call_count, 2)
 
     def test_reference_errors(self):
         with self.assertRaisesRegex(ValueError, "Could not read"):

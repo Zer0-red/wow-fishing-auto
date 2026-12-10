@@ -28,17 +28,19 @@ from pathlib import Path
 import numpy as np
 from audio_capture import AudioCapture, CaptureStopped, rms
 from splash_matcher import SplashMatcher
+from splash_references import original_splash_clips
 
 SAMPLE_RATE = 48000
 CHUNK_SEC = 0.05  # 50 ms audio blocks
 SETTINGS_FILE = Path(__file__).with_name("settings.json")
+SPLASH_CACHE = Path(__file__).with_name(".splash-clips")
 DEFAULT_GAME_WINDOW = "World of Warcraft"
 
 DEFAULTS = {
     "key": "f",
     "device": "",
     "splash_wav": "",
-    "match_threshold": 0.86,
+    "match_threshold": 0.66,
     "game_window": DEFAULT_GAME_WINDOW,  # only press keys while this is the active window
     # timing (seconds)
     "reaction_min": 0.1, "reaction_max": 0.8,   # splash -> press F
@@ -185,6 +187,12 @@ def session_rate():
         return CAPTURE_RATE
     return SAMPLE_RATE
 
+def windows_matcher(cfg, rate, check_cancel=lambda: None):
+    if cfg["splash_wav"]:
+        return SplashMatcher(cfg["splash_wav"], rate)
+    paths = original_splash_clips(SPLASH_CACHE, check_cancel)
+    return SplashMatcher(paths, rate, trim_reference=False)
+
 # --------------------------------------------------------------------------- #
 # Audio
 # --------------------------------------------------------------------------- #
@@ -330,12 +338,16 @@ class Fisher:
 
                 if sys.getwindowsversion().build < MINIMUM_BUILD:
                     raise RuntimeError("WoW-only audio requires Windows build 20348 or newer.")
-                if not self.cfg["splash_wav"]:
-                    raise ValueError("Choose a splash WAV in Settings before starting.")
                 threshold = float(self.cfg["match_threshold"])
                 if not 0.5 <= threshold <= 0.99:
                     raise ValueError("Match threshold must be between 0.5 and 0.99.")
-                matcher = SplashMatcher(self.cfg["splash_wav"], rate)
+                self.status = "Loading splash references..."
+
+                def check_cancel():
+                    if self.stopping:
+                        raise CaptureStopped
+
+                matcher = windows_matcher(self.cfg, rate, check_cancel)
 
             end = time.monotonic() + delay
             while time.monotonic() < end and not self.stopping:
@@ -578,7 +590,11 @@ def run_gui():
     detection.pack_configure(pady=(7, 0))
     splash_path = cfg["splash_wav"]
     if sys.platform == "win32":
-        clip_name = tk.StringVar(value=Path(splash_path).name if splash_path else "No WAV selected")
+        clip_name = tk.StringVar()
+
+        def show_clip():
+            clip_name.set(Path(splash_path).name if splash_path else "Original clips · downloaded on first use")
+            original_button.state(["!disabled"] if splash_path else ["disabled"])
 
         def choose_wav():
             nonlocal splash_path
@@ -586,13 +602,24 @@ def run_gui():
                                               filetypes=[("WAV audio", "*.wav")])
             if path:
                 splash_path = path
-                clip_name.set(Path(path).name)
+                show_clip()
+
+        def use_original():
+            nonlocal splash_path
+            splash_path = ""
+            show_clip()
 
         row(detection, 1, "Match threshold", "match_threshold")
-        ttk.Label(detection, textvariable=clip_name, style="CardHint.TLabel", wraplength=19 * char).grid(
-            row=2, column=0, sticky="w", pady=(4, 0))
-        clip_button = ttk.Button(detection, text="Choose WAV…", style="Secondary.TButton", command=choose_wav)
-        clip_button.grid(row=2, column=1, columnspan=4, sticky="e", pady=(4, 0))
+        ttk.Label(detection, textvariable=clip_name, style="CardHint.TLabel", wraplength=31 * char).grid(
+            row=2, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        clip_actions = ttk.Frame(detection, style="Card.TFrame")
+        clip_actions.grid(row=3, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        original_button = ttk.Button(clip_actions, text="Use originals", style="Secondary.TButton",
+                                     command=use_original)
+        original_button.pack(side="left")
+        ttk.Button(clip_actions, text="Choose WAV…", style="Secondary.TButton",
+                   command=choose_wav).pack(side="left", padx=(5, 0))
+        show_clip()
     else:
         row(detection, 1, "Sensitivity", "ratio", "×")
         row(detection, 2, "Ignore sounds below", "min_level")
@@ -650,9 +677,6 @@ def run_gui():
                 _, entry, label = fields[first]
                 invalid(entry, f"{label}: the first value must be smaller or equal.")
                 fields[last][1].configure(style="Bad.TEntry")
-
-        if sys.platform == "win32" and not splash_path:
-            problems.append((clip_button, "Choose a WAV of one splash."))
 
         if problems:
             entry, message = problems[0]
@@ -862,8 +886,8 @@ def calibrate():
 
             if sys.getwindowsversion().build < MINIMUM_BUILD:
                 raise RuntimeError("WoW-only audio requires Windows build 20348 or newer.")
-            if cfg["splash_wav"]:
-                matcher = SplashMatcher(cfg["splash_wav"], rate)
+            print("Loading splash references...", flush=True)
+            matcher = windows_matcher(cfg, rate)
             print(f"Click into {cfg['game_window']} to select its audio. Ctrl+C to stop.", flush=True)
             while not pid:
                 pid = focused_game_pid(cfg)
