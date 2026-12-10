@@ -4,10 +4,11 @@ wow-fishing-auto: a tiny splash listener for the Forever Fishing addon.
 Forever Fishing turns fishing into one key: press it to cast, press it again
 when the fish bites to reel in. All this script does is:
 
-    1. press the Fishing Key            (addon casts)
+    1. press F                          (addon casts, handles lures)
     2. listen to the game audio for the splash
-    3. press the Fishing Key again      (addon reels in, auto loot takes it)
-    4. repeat
+    3. wait a random 0.1-0.8 s, press F (addon reels in and loots)
+    4. no splash before the cast runs out? -> recast
+    5. repeat
 
 No screen reading, no bobber hunting, no memory access.
 
@@ -177,7 +178,9 @@ def fish(args):
                 press(key)
                 print(f"\rcast #{casts}  bites {bites}  splash!  ", end="", flush=True)
                 sleep_unless_quit(random.uniform(*args.loot))
-            # On timeout the cast has already expired; just loop and recast.
+            else:
+                # No splash before the cast ran out: nothing bit, so recast.
+                print(f"\rcast #{casts}  bites {bites}  no bite, recasting", end="", flush=True)
 
             sleep_unless_quit(random.uniform(0.2, 0.6))
 
@@ -208,7 +211,7 @@ def range_arg(text):
 
 def main():
     p = argparse.ArgumentParser(description="Splash listener for the Forever Fishing addon.")
-    p.add_argument("--key", default="space", help="Forever Fishing key (default: space)")
+    p.add_argument("--key", default="f", help="Forever Fishing key (default: f)")
     p.add_argument("--device", help="part of the output device name to listen to")
     p.add_argument("--ratio", type=float, default=4.0,
                    help="splash must be this many times louder than background (default 4)")
@@ -217,9 +220,9 @@ def main():
     p.add_argument("--settle", type=float, default=2.0,
                    help="seconds to ignore audio after casting (default 2)")
     p.add_argument("--timeout", type=float, default=22.0,
-                   help="give up and recast after this many seconds (default 22)")
-    p.add_argument("--reaction", type=range_arg, default=(0.25, 0.7),
-                   help="random delay before reeling in, e.g. 0.25-0.7")
+                   help="no splash after this many seconds = no fish, recast (default 22)")
+    p.add_argument("--reaction", type=range_arg, default=(0.1, 0.8),
+                   help="random delay before reeling in (default 0.1-0.8)")
     p.add_argument("--loot", type=range_arg, default=(1.2, 2.0),
                    help="random wait for looting, e.g. 1.2-2.0")
     p.add_argument("--minutes", type=float, default=0, help="stop after N minutes (0 = never)")
