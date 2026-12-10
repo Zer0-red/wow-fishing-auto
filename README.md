@@ -1,131 +1,195 @@
 # wow-fishing-auto
 
-A small splash listener made to work with the
+A compact desktop fishing helper for the
 [Forever Fishing](https://www.curseforge.com/wow/addons/forever-fishing) addon.
+The addon uses one fishing key to cast and reel in. This app listens for the
+splash and presses that key.
 
-It's a much simpler take on
-[wow-fishing-forever](https://github.com/rsamf/wow-fishing-forever). Forever
-Fishing already turns fishing into one key, handles lures, isolates the splash
-sound and loots the fish. So this script only has to **press F when the splash
-happens**:
+On Windows, it captures **WoW's audio**, matches against four original splash
+clips, and checks for the **gold gear above the bobber** before waiting for a bite.
 
-1. press **F** (the addon casts)
-2. detect the splash in the game audio (on Windows, by matching reference clips)
-3. wait a random 0.1–0.8 s, then press **F** (the addon reels in and loots)
-4. no splash before the cast runs out? Nothing bit, so recast
-5. take a random break now and then, and stop after a set time (both optional)
+![Settings window](docs/window.png)
 
-![settings window](docs/window.png)
+**Start fishing** switches the same window to a compact status view.
 
-The settings window shows session, break, timing, and detection options
-together. **Start fishing** switches to a compact status view that stays
-on top of the game:
+![Status window](docs/running.png)
 
-![running](docs/running.png)
+## Install and start on Windows
 
-## What it does *not* do
-It never reads or writes game memory or injects game code. On Windows, the default reference set is downloaded
-from GitHub on first use and cached locally. During fishing the app only:
-- listens to the WoW process on Windows or the selected output device on Linux and macOS,
-- presses one key, as if you typed it, and
-- on Windows, checks the foreground window before sending keys and, with
-  **Confirm bobber before waiting** enabled, checks its visible game area
-  for the gold gear icon. Frames are processed in memory.
+Use **Windows 11** and a current Python installation with tkinter.
+Python 3.11 or newer is recommended. Process audio capture requires Windows
+build **20348 or newer**, which excludes most Windows 10 desktop installations.
 
-It uses Python's standard library, `numpy` for audio processing, and `pynput`
-for key presses and hotkeys. Linux and macOS use `soundcard` for speaker output.
-The Windows process-audio backend and the log-mel fingerprint scorer are
-adapted from [wow-fishing-forever](https://github.com/rsamf/wow-fishing-forever/tree/b1b88a35c9d2446806e1c8e2bbce3db85844f1c2/src/wowfish/audio).
+1. [Download the latest ZIP](https://github.com/Zer0-red/wow-fishing-auto/archive/refs/heads/main.zip)
+   and extract the whole folder.
+2. Install **Forever Fishing** in WoW. Set its Fishing Key to **F**, enable
+   **Focus Splash Sound**, and enable Auto Loot.
+3. Open PowerShell in the extracted folder containing `fish.py`, then run:
 
-## Setup
+   ```powershell
+   py -m pip install -r requirements.txt
+   py fish.py
+   ```
 
-**In game:** install **Forever Fishing**, set its Fishing Key to **F**, and turn
-on **Focus Splash Sound**.
+4. Check that the app's **Fishing key** matches the addon's key. Keep **Original
+   clips** selected and **Confirm bobber before waiting** enabled.
+5. Click **Start fishing**, then click into WoW when prompted. Keep the game
+   focused and the gold gear visible. Windowed or borderless mode is recommended.
 
-**On your PC** (Python 3.9+, tkinter included, as in the standard Windows
-installer):
-```
-pip install -r requirements.txt
-```
+The first start downloads the splash clips and gear templates from a pinned
+version of [wow-fishing-forever](https://github.com/rsamf/wow-fishing-forever).
+It verifies the files and saves them in `.splash-clips` beside the script.
+Later starts use the cached files offline.
 
-## Use
-```
-python fish.py
-```
-On Windows, the four splash clips from
-[wow-fishing-forever](https://github.com/rsamf/wow-fishing-forever/tree/b1b88a35c9d2446806e1c8e2bbce3db85844f1c2/src/wowfish/assets/clips)
-are selected by default. The first start downloads them to the local
-`.splash-clips` cache. Later starts use the cached copies. **Choose WAV…**
-can override the set with your own 16-bit PCM WAV, and **Use originals**
-restores the default. You can use a local WAV if GitHub is unavailable.
+## Controls
 
-Review your settings and press **Start fishing**. Click into WoW when prompted
-so the app can select and verify its process before opening the recorder. **F8**
-pauses or resumes, **F9** retries if the cast did not go out, **F10** stops,
-and **Settings** returns to the form. Settings
-are saved to `settings.json`.
+| Control | Action |
+|---|---|
+| Start fishing | Save the settings and start a session |
+| F8 | Start, pause, or resume |
+| F9 | Retry during the splash wait if you can see that the cast failed |
+| F10 | Stop the session and leave the window open |
+| Settings | Stop and return to the settings form |
+| Close window | Stop the session and exit |
 
-| setting | default | what it does |
+F8, F9, and F10 are reserved for these controls. On Windows, the app checks
+the foreground title and selected process before sending the fishing key.
+If you switch away from WoW, it waits or skips the reel-in press. It resumes
+when the game is focused again.
+
+## How a Windows session works
+
+1. **Select the game.** The app waits for the configured WoW window to be
+   focused, verifies its executable, and opens an audio stream for that process
+   and its child processes.
+2. **Cast and confirm.** It sends the fishing key and looks for a newly visible
+   gold interact gear. Two nearby matches across three frames confirm the cast.
+   If no gear appears within about **4 seconds**, it retries after the configured
+   recast pause. Three unconfirmed attempts stop the session.
+3. **Listen for the splash.** It compares the sound's frequency pattern over
+   time against the four reference clips. The matcher also accepts quieter
+   splash recordings. Audio continues to be processed during the bobber check.
+4. **Reel in and loot.** After a match and the reaction delay, it presses the
+   fishing key again, then waits for the configured loot and recast delays.
+5. **Clear the old bobber.** Before the next cast, it waits for two frames
+   without the last confirmed gear. If the gear stays visible for **4 seconds**,
+   it stops with a message so you can check looting. A new bobber can then be
+   accepted at the same spot.
+
+The recorder stays open between casts. The visual matcher checks multiple
+icon sizes and uses both shape and colour to tolerate lighting changes.
+Similar sounds or UI shapes can still cause errors.
+
+## Settings
+
+| Setting | Default | Meaning |
 |---|---|---|
-| Fishing key | `f` | key to press (`f`, `space`, `f5`, ...). F8, F9, and F10 are reserved for session controls. |
-| Stop after | 0 (never) | stop after this many minutes of fishing |
-| WoW window title | `World of Warcraft` | title of the game window; keys are only sent while it's the active window |
-| Take breaks | off | take a random break now and then |
-| Break every | 20 to 40 min | random time between breaks |
-| Break length | 1 to 5 min | random length of each break |
-| Reaction delay | 0.1 to 0.8 s | random delay before reeling in |
-| After a bite | 1.2 to 2 s | random wait while the addon loots |
-| Before recasting | 0.2 to 0.6 s | random pause before each new cast |
-| No-bite timeout | 22 s | no splash by then means no fish, so recast |
-| Match threshold (Windows) | 0.66 | similarity required to count a splash. Higher values require a closer match |
-| Sensitivity (Linux/macOS) | 4× | how much louder than the background a splash must be |
-| Ignore sounds below (Linux/macOS) | 0.02 | ignore anything quieter than this |
+| Fishing key | `f` | Same key as the addon's Fishing Key. Single characters and names such as `space` or `f5` are supported |
+| Stop after | `0` min | Session fishing-time limit. `0` means unlimited |
+| WoW window title | `World of Warcraft` | Exact window title, ignoring case. Required on Windows |
+| Take breaks | Off | Enable periodic breaks |
+| Break every | 20–40 min | Range for scheduling breaks |
+| Break length | 1–5 min | Duration of each break |
+| Reaction delay | 0.1–0.8 s | Delay after a splash match before pressing the key |
+| After a bite | 1.2–2.0 s | Time allowed for looting after reeling in |
+| Before recasting | 0.2–0.6 s | Additional pause before the next cast |
+| No-bite timeout | 22 s | Time from a cast attempt before retrying when no splash matched |
+| Match threshold | `0.66` | Windows splash similarity required to trigger. Higher requires a closer match |
+| Confirm bobber before waiting | On | Windows visual confirmation and automatic retry |
 
-### Safety
-- **Window focus (Windows):** before each key press, the script checks that
-  the active window's title matches "WoW window title". The title is required
-  on Windows. The script waits before casting if the title doesn't match and
-  resumes when it matches again. It skips reeling if the title doesn't match
-  at that point. On Linux and macOS, keep the game focused yourself.
-- **Windows audio:** the recorder captures only the verified WoW process and
-  its child processes. If it cannot open that stream, the session stops with
-  an error. Reopen the session if you restart WoW. A similar in-game sound can
-  still count as a match. **Bites** counts audio detections.
-- **Linux and macOS audio:** the volume detector still listens to the selected
-  output device, so other apps on that device can trigger detections.
-- **Recast timing:** on Windows the recorder stays open between casts. After a
-  detected bite, the status shows **Waiting for loot…** and then **Preparing
-  next cast…** for the two configured delays. If you see that no bobber went out,
-  the Windows bobber check normally retries in about 4 seconds. After reeling,
-  it waits for the last confirmed bobber to disappear before casting again.
-  If that bobber remains visible for 4 seconds, it stops so you can check looting.
-  The check uses multiple icon sizes and tolerates a briefly missed frame.
-  It stops the session after three unconfirmed cast attempts. If your game view hides the gold
-  interact gear or capture is blank, try windowed or borderless mode or turn
-  the check off. You can also press **F9** during the splash wait to retry.
-  **Attempts** counts cast key presses. **Timeouts** counts waits with no splash match.
-- **Audio problems:** the session stops and shows an error when the output
-  device fails or the recorder stops responding. F10 can stop the session
-  while it is waiting for audio. Start a new session to retry.
+Settings are saved to `settings.json` beside the script when you start a session.
+A new ZIP folder uses the defaults unless you copy your existing
+`settings.json` into it.
 
-Other modes:
-- `python fish.py --calibrate` prints live audio levels without pressing keys.
-  On Windows, it shows the best match score across the active references.
-- `python fish.py --cli` runs without the window, using the saved settings.
+**Choose WAV…** overrides the default reference set with one local recording.
+Use a 16-bit PCM WAV containing a clean splash, with one or two channels and
+a duration of at most five seconds. **Use originals** restores the four defaults.
 
-On Windows, the status view shows the best match score for the current cast
-alongside its threshold. Calibration mode shows individual scores. Lower the
-match threshold to accept weaker matches or raise it if similar sounds trigger it.
-On Linux and macOS, the Sensitivity field controls the volume threshold.
+## Read the status view
 
-## Platforms
-- **Windows**: requires build **20348 or newer** for process-level WASAPI capture.
-  The optional bobber check uses Pillow and the original gold gear references.
-  Windows 11 supports this API. Most Windows 10 desktop builds predate it.
-- **Linux**: works with PulseAudio or PipeWire. You may need `python3-tk`.
-- **macOS**: there's no system loopback, so you need a virtual audio device
-  such as BlackHole.
+| Display | Meaning |
+|---|---|
+| Attempts | Cast key presses sent. Some attempts may be rejected by the game |
+| Bites | Audio detections |
+| Timeouts | Splash waits that expired without a match |
+| Time | Recorded session fishing time |
+| Best splash match `0.58 / 0.66` | Best score this cast, followed by the required threshold |
+| Checking for bobber… | Looking for visual confirmation before the normal splash wait |
+| Waiting for loot… | Applying the **After a bite** delay |
+| Preparing next cast… | Applying the **Before recasting** delay |
+| Waiting for previous bobber to disappear… | Waiting for the old gear to clear before sending the next cast |
 
-## Heads up
-Automating gameplay is against Blizzard's Terms of Service and can get your
-account banned. Use at your own risk.
+The counters estimate activity from input, audio, and images. They do not
+read your inventory or verify the number of fish collected.
+
+## Troubleshooting
+
+| Problem | What to check |
+|---|---|
+| `No module named 'PIL'` | Pillow is missing. Run `py -m pip install -r requirements.txt`, then launch with `py fish.py` from the same PowerShell window |
+| `No module named 'numpy'` or `pynput` | Reinstall requirements using the same Python launcher you use to run the app |
+| No gold gear found | Keep the gear visible and unobstructed. Try windowed or borderless mode. **Confirm bobber before waiting** can be disabled for audio-only operation |
+| Previous bobber still visible | Check that the catch was looted and the old bobber disappeared. Keep **After a bite** at 1.2–2.0 s initially |
+| A catch is followed by a rejected cast | A very short loot delay may send the next key before the addon is ready. Restore the default **After a bite** range |
+| Waiting 22 s although no bobber went out | Enable the bobber check, or press F9 during the splash wait to retry |
+| A splash is audible but the app keeps waiting | Check **Focus Splash Sound**, **Use originals**, and the best-match score. Use calibration mode below to inspect the audio |
+| Audio or game process error | Stop and start a new session. Restarting WoW changes its process ID |
+| Reference download fails | First use needs access to GitHub. Try again when connected. A custom WAV can replace the splash clips, but the bobber check also needs its gear references |
+
+### Test audio without sending keys
+
+From the project folder:
+
+```powershell
+py fish.py --calibrate
+```
+
+Focus WoW, cast manually, and watch the audio levels and match scores in the
+terminal. Press **Ctrl+C** to exit. Normal mode's best-match display helps
+distinguish a low audio score from a key press or looting problem.
+
+### Run without the settings window
+
+```powershell
+py fish.py --cli
+```
+
+This uses saved settings. Focus WoW and press F8 to start. F8, F9, and F10 retain
+their session functions.
+
+## Updating
+
+Close the old app before launching a new copy. Download and extract the
+latest ZIP, reinstall its requirements, and run `fish.py` from that folder.
+You can copy `settings.json` and `.splash-clips` from your previous folder to
+keep your settings and cached references.
+
+## Linux and macOS
+
+These platforms retain the speaker-output volume detector. The Windows
+process-audio capture and bobber confirmation are Windows-specific.
+
+- **Linux:** SoundCard uses PulseAudio or a compatible PipeWire setup.
+  You may need `python3-tk`. Global hotkeys depend on your display server.
+- **macOS:** route game sound through a virtual audio input such as BlackHole.
+  Allow the required audio and keyboard permissions.
+
+Install requirements with `python3 -m pip install -r requirements.txt` and
+start with `python3 fish.py`. Keep the game focused. **Sensitivity** (default
+`4×`) and **Ignore sounds below** (default `0.02`) control the volume detector.
+Other apps playing through the captured output can trigger it.
+
+## Credits and limitations
+
+The Windows WASAPI backend and log-mel fingerprint scorer are adapted from
+[rsamf/wow-fishing-forever](https://github.com/rsamf/wow-fishing-forever/tree/b1b88a35c9d2446806e1c8e2bbce3db85844f1c2/src/wowfish/audio),
+with its MIT licence notices retained in the source. The original splash clips
+and gold gear references are fetched from that pinned upstream version.
+
+The app uses OS audio capture, visible game-window images, and simulated key
+presses. Frames are processed in memory. Installation and initial reference
+downloads require network access.
+
+Automating gameplay can put your game account at risk. Detection has been
+tested with reference audio, synthetic scenes, a supplied screenshot, and
+a Windows test process. Live WoW behaviour still needs verification.
