@@ -26,7 +26,8 @@ from collections import deque
 from pathlib import Path
 
 import numpy as np
-from audio_capture import AudioCapture, CaptureStopped, open_loopback, rms
+from audio_capture import AudioCapture, CaptureStopped, rms
+from splash_matcher import SplashMatcher
 
 SAMPLE_RATE = 48000
 CHUNK_SEC = 0.05  # 50 ms audio blocks
@@ -36,6 +37,8 @@ DEFAULT_GAME_WINDOW = "World of Warcraft"
 DEFAULTS = {
     "key": "f",
     "device": "",
+    "splash_wav": "",
+    "match_threshold": 0.86,
     "game_window": DEFAULT_GAME_WINDOW,  # only press keys while this is the active window
     # timing (seconds)
     "reaction_min": 0.1, "reaction_max": 0.8,   # splash -> press F
@@ -65,6 +68,8 @@ def load_settings():
     # Older settings allowed an empty title to turn off the Windows guard.
     title = cfg["game_window"]
     cfg["game_window"] = title.strip() if isinstance(title, str) and title.strip() else DEFAULT_GAME_WINDOW
+    if not isinstance(cfg["splash_wav"], str):
+        cfg["splash_wav"] = ""
     return cfg
 
 
@@ -105,41 +110,80 @@ def parse_key(name):
         raise ValueError(f"Unknown key: {name!r}")
 
 
-def active_window_title():
-    """Title of the window that has keyboard focus, or None if unknown.
-
-    Uses the normal Windows calls every taskbar tool uses. It only reads the
-    window's title bar text, nothing inside the game."""
-    if sys.platform != "win32":
-        return None
+def focused_game_pid(cfg):
+    """Return the process ID of the foreground window if its title matches."""
     import ctypes
     from ctypes import wintypes
 
+    target = cfg.get("game_window")
+    if not isinstance(target, str) or not target.strip():
+        return None
     user32 = ctypes.windll.user32
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.GetWindowTextLengthW.argtypes = (wintypes.HWND,)
     user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
         return None
     length = user32.GetWindowTextLengthW(hwnd)
     if not length:
         return None
-    buf = ctypes.create_unicode_buffer(length + 1)
-    return buf.value if user32.GetWindowTextW(hwnd, buf, len(buf)) else None
+    title = ctypes.create_unicode_buffer(length + 1)
+    if not user32.GetWindowTextW(hwnd, title, len(title)):
+        return None
+    if title.value.strip().casefold() != target.strip().casefold():
+        return None
+    pid = wintypes.DWORD()
+    if user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)):
+        return pid.value or None
+    return None
 
 
-def game_focused(cfg):
-    """On Windows, allow input only when the configured title matches."""
+def verify_wow_process(pid):
+    """Open the process for metadata only and reject non-WoW executables."""
+    import ctypes
+    import re
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+    )
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    process = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        raise RuntimeError("Could not verify the WoW process. Open the game and retry.")
+    try:
+        path = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(path))
+        if not kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size)):
+            raise RuntimeError("Could not read the WoW executable name.")
+    finally:
+        kernel32.CloseHandle(process)
+    if not re.fullmatch(r"wow(?:classic)?[tb]?(?:-64)?\.exe", Path(path.value).name, re.I):
+        raise RuntimeError("The focused window does not belong to a WoW executable.")
+
+
+def game_focused(cfg, expected_pid=None):
     if sys.platform != "win32":
         return True
-    target = cfg.get("game_window")
-    title = active_window_title()
-    return bool(
-        isinstance(target, str) and target.strip()
-        and title and title.strip().casefold() == target.strip().casefold()
-    )
+    pid = focused_game_pid(cfg)
+    if pid and expected_pid is not None and pid != expected_pid:
+        raise RuntimeError("The WoW process changed. Stop and start a new session.")
+    return pid is not None
 
+
+def session_rate():
+    if sys.platform == "win32":
+        from windows_process_audio import CAPTURE_RATE
+
+        return CAPTURE_RATE
+    return SAMPLE_RATE
 
 # --------------------------------------------------------------------------- #
 # Audio
@@ -191,6 +235,7 @@ class Fisher:
         self.break_ends = None      # wall clock, while on a break
         self.input_lock = threading.Lock()
         self.started = threading.Event()
+        self.game_pid = None
 
     # -- control ------------------------------------------------------------
     @property
@@ -221,7 +266,7 @@ class Fisher:
         # Stop and Pause share this lock with key-down. Always release a key
         # already pressed, even if the session stops during the hold.
         with self.input_lock:
-            if self.stopping or self.paused or not game_focused(self.cfg):
+            if self.stopping or self.paused or not game_focused(self.cfg, self.game_pid):
                 return False
             controller.press(key)
         try:
@@ -249,7 +294,7 @@ class Fisher:
 
     def _wait_for_game(self):
         """Hold until the game is the active window. Returns False if stopped/paused."""
-        while not game_focused(self.cfg):
+        while not game_focused(self.cfg, self.game_pid):
             if self.stopping or self.paused:
                 return False
             self.status = f"Waiting: click into {self.cfg['game_window']} to continue"
@@ -276,12 +321,45 @@ class Fisher:
             from pynput import keyboard
 
             key = parse_key(self.cfg["key"])
+            rate = session_rate()
+            frames = int(rate * CHUNK_SEC)
+            matcher = threshold = None
+            self.game_pid = None
+            if sys.platform == "win32":
+                from windows_process_audio import MINIMUM_BUILD
+
+                if sys.getwindowsversion().build < MINIMUM_BUILD:
+                    raise RuntimeError("WoW-only audio requires Windows build 20348 or newer.")
+                if not self.cfg["splash_wav"]:
+                    raise ValueError("Choose a splash WAV in Settings before starting.")
+                threshold = float(self.cfg["match_threshold"])
+                if not 0.5 <= threshold <= 0.99:
+                    raise ValueError("Match threshold must be between 0.5 and 0.99.")
+                matcher = SplashMatcher(self.cfg["splash_wav"], rate)
+
+            end = time.monotonic() + delay
+            while time.monotonic() < end and not self.stopping:
+                self.status = f"Starting in {end - time.monotonic():.0f}s, click into WoW..."
+                time.sleep(0.1)
+
+            if matcher is not None:
+                while not self.stopping:
+                    self._wait_while_paused()
+                    if not self._wait_for_game():
+                        continue
+                    self.game_pid = focused_game_pid(self.cfg)
+                    if self.game_pid:
+                        verify_wow_process(self.game_pid)
+                        break
+            if self.stopping:
+                raise CaptureStopped
+
             controller = keyboard.Controller()
-            frames = int(SAMPLE_RATE * CHUNK_SEC)
-            self.status = "Starting audio..."
-            with AudioCapture(self.cfg["device"], SAMPLE_RATE, frames, lambda: self.stopping) as audio:
+            self.status = "Starting WoW audio..." if self.game_pid else "Starting audio..."
+            with AudioCapture(self.cfg["device"], rate, frames, lambda: self.stopping,
+                              game_pid=self.game_pid) as audio:
                 audio.wait_ready()
-                self._loop(delay, audio, controller, key)
+                self._loop(audio, controller, key, matcher, threshold)
             if self.status != "Time limit reached":
                 self.status = "Stopped"
         except CaptureStopped:
@@ -291,13 +369,7 @@ class Fisher:
         finally:
             self.level = 0.0
 
-    def _loop(self, delay, audio, controller, key):
-
-        end = time.time() + delay
-        while time.time() < end and not self.stopping:
-            self.status = f"Starting in {end - time.time():.0f}s, click into WoW..."
-            time.sleep(0.1)
-
+    def _loop(self, audio, controller, key, matcher, threshold):
         while not self.stopping:
             self._wait_while_paused()
             if self.stopping:
@@ -317,26 +389,36 @@ class Fisher:
             else:
                 self.next_break = None
 
-            # 1. cast, only if the game is the active window.
-            #    Open the recorder fresh so no stale audio is buffered.
-            if not self._wait_for_game() or not self._press_if_active(controller, key):
+            if not self._wait_for_game():
+                continue
+            # Verify that capture works before sending a cast key.
+            self.status = "Opening audio recorder..."
+            audio.open()
+            if not self._press_if_active(controller, key):
+                audio.close()
                 continue
             self.casts += 1
             t_cast = time.time()
             caught = False
-            self.status = "Opening audio recorder..."
-            audio.open()
-            det = SplashDetector(c["ratio"], c["min_level"])
+            if matcher is not None:
+                matcher.reset()
+            else:
+                volume_detector = SplashDetector(c["ratio"], c["min_level"])
             self.status = "Casting..."
             while time.time() - t_cast < c["timeout"]:
                 if self.stopping or self.paused:
                     break
-                self.level = audio.read_level()
+                samples = audio.read_samples()
+                self.level = rms(samples)
                 if time.time() - t_cast < c["settle"]:
                     continue  # ignore the cast sound and bobber plop
                 self.status = f"Waiting for a bite ({c['timeout'] - (time.time() - t_cast):.0f}s)"
-                if det.feed(self.level):
-                    caught = True
+                if matcher is None:
+                    caught = volume_detector.feed(self.level)
+                else:
+                    score = matcher.feed(samples)
+                    caught = score is not None and score >= threshold
+                if caught:
                     break
             audio.close()
             self.elapsed += time.time() - t_cast
@@ -366,7 +448,7 @@ class Fisher:
 # --------------------------------------------------------------------------- #
 def run_gui():
     import tkinter as tk
-    from tkinter import font, ttk
+    from tkinter import filedialog, font, ttk
     from pynput import keyboard
 
     cfg = load_settings()
@@ -494,10 +576,28 @@ def run_gui():
 
     detection = card(right, "Detection")
     detection.pack_configure(pady=(7, 0))
-    row(detection, 1, "Sensitivity", "ratio", "×")
-    row(detection, 2, "Ignore sounds below", "min_level")
-    ttk.Label(detection, text="Lower = more sensitive", style="CardHint.TLabel").grid(
-        row=3, column=0, columnspan=5, sticky="w", pady=(2, 0))
+    splash_path = cfg["splash_wav"]
+    if sys.platform == "win32":
+        clip_name = tk.StringVar(value=Path(splash_path).name if splash_path else "No WAV selected")
+
+        def choose_wav():
+            nonlocal splash_path
+            path = filedialog.askopenfilename(parent=root, title="Choose a splash recording",
+                                              filetypes=[("WAV audio", "*.wav")])
+            if path:
+                splash_path = path
+                clip_name.set(Path(path).name)
+
+        row(detection, 1, "Match threshold", "match_threshold")
+        ttk.Label(detection, textvariable=clip_name, style="CardHint.TLabel", wraplength=19 * char).grid(
+            row=2, column=0, sticky="w", pady=(4, 0))
+        clip_button = ttk.Button(detection, text="Choose WAV…", style="Secondary.TButton", command=choose_wav)
+        clip_button.grid(row=2, column=1, columnspan=4, sticky="e", pady=(4, 0))
+    else:
+        row(detection, 1, "Sensitivity", "ratio", "×")
+        row(detection, 2, "Ignore sounds below", "min_level")
+        ttk.Label(detection, text="Lower = more sensitive", style="CardHint.TLabel").grid(
+            row=3, column=0, columnspan=5, sticky="w", pady=(2, 0))
 
     error_var = tk.StringVar()
     error_label = ttk.Label(settings, textvariable=error_var, style="Error.TLabel", wraplength=56 * char)
@@ -509,7 +609,7 @@ def run_gui():
         "break_len_min": (0, 120), "break_len_max": (0, 120),
         "reaction_min": (0, 5), "reaction_max": (0, 5), "loot_min": (0, 10), "loot_max": (0, 10),
         "recast_min": (0, 30), "recast_max": (0, 30), "timeout": (5, 60),
-        "ratio": (1.2, 20), "min_level": (0, 1),
+        "ratio": (1.2, 20), "min_level": (0, 1), "match_threshold": (0.5, 0.99),
     }
     pairs = (("break_every_min", "break_every_max"), ("break_len_min", "break_len_max"),
              ("reaction_min", "reaction_max"), ("loot_min", "loot_max"),
@@ -551,6 +651,9 @@ def run_gui():
                 invalid(entry, f"{label}: the first value must be smaller or equal.")
                 fields[last][1].configure(style="Bad.TEntry")
 
+        if sys.platform == "win32" and not splash_path:
+            problems.append((clip_button, "Choose a WAV of one splash."))
+
         if problems:
             entry, message = problems[0]
             error_var.set(message)
@@ -558,7 +661,8 @@ def run_gui():
             entry.focus_set()
             return False
         error_label.grid_remove()
-        cfg.update(values, key=key, breaks=brk_var.get(), game_window=title or DEFAULT_GAME_WINDOW)
+        cfg.update(values, key=key, breaks=brk_var.get(), game_window=title or DEFAULT_GAME_WINDOW,
+                   splash_wav=splash_path)
         save_settings(cfg)
         return True
 
@@ -747,21 +851,49 @@ def run_cli():
 
 
 def calibrate():
-    """Print live loudness so you can see what a splash looks like."""
+    """Show live audio levels and, on Windows, similarity to the saved WAV."""
     cfg = load_settings()
-    name, mic = open_loopback(cfg["device"])
-    print(f"Listening to: {name}\nCast manually and watch the levels. Ctrl+C to stop.\n")
-    frames = int(SAMPLE_RATE * CHUNK_SEC)
-    det = SplashDetector(cfg["ratio"], cfg["min_level"])
-    with mic.recorder(samplerate=SAMPLE_RATE, blocksize=frames) as rec:
-        try:
+    try:
+        rate = session_rate()
+        pid = None
+        matcher = None
+        if sys.platform == "win32":
+            from windows_process_audio import MINIMUM_BUILD
+
+            if sys.getwindowsversion().build < MINIMUM_BUILD:
+                raise RuntimeError("WoW-only audio requires Windows build 20348 or newer.")
+            if cfg["splash_wav"]:
+                matcher = SplashMatcher(cfg["splash_wav"], rate)
+            print(f"Click into {cfg['game_window']} to select its audio. Ctrl+C to stop.", flush=True)
+            while not pid:
+                pid = focused_game_pid(cfg)
+                if not pid:
+                    time.sleep(0.1)
+            verify_wow_process(pid)
+        else:
+            detector = SplashDetector(cfg["ratio"], cfg["min_level"])
+
+        frames = int(rate * CHUNK_SEC)
+        with AudioCapture(cfg["device"], rate, frames, lambda: False, game_pid=pid) as audio:
+            audio.wait_ready()
+            audio.open()
+            source = "WoW only" if pid else "speaker output"
+            print(f"Listening to {source}. Cast manually. Ctrl+C to stop.", flush=True)
             while True:
-                level = rms(rec.record(numframes=frames))
-                hit = det.feed(level)
-                bar = "#" * min(60, int(level * 600))
-                print(f"{level:.4f} {bar:<60} {'<-- SPLASH' if hit else ''}")
-        except KeyboardInterrupt:
-            pass
+                samples = audio.read_samples()
+                level = rms(samples)
+                if matcher is not None:
+                    score = matcher.feed(samples)
+                    if score is not None:
+                        tag = " <match>" if score >= float(cfg["match_threshold"]) else ""
+                        print(f"{level:.4f}  Match {score:.2f}{tag}", flush=True)
+                else:
+                    tag = " <splash>" if not pid and detector.feed(level) else ""
+                    print(f"{level:.4f}{tag}", flush=True)
+    except KeyboardInterrupt:
+        pass
+    except (RuntimeError, ValueError) as error:
+        raise SystemExit(str(error)) from error
 
 
 if __name__ == "__main__":
