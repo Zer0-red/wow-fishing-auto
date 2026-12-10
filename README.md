@@ -10,6 +10,9 @@ clips, and checks for the **gold gear above the bobber** before waiting for a bi
 
 ![Settings window](docs/window.png)
 
+The desktop views use an original antique-gold frame, a dark stone palette,
+and blue accents. Every setting stays visible on one screen.
+
 **Start fishing** switches the same window to a compact status view.
 
 ![Status window](docs/running.png)
@@ -185,6 +188,9 @@ The Windows WASAPI backend and log-mel fingerprint scorer are adapted from
 [rsamf/wow-fishing-forever](https://github.com/rsamf/wow-fishing-forever/tree/b1b88a35c9d2446806e1c8e2bbce3db85844f1c2/src/wowfish/audio),
 with its MIT licence notices retained in the source. The original splash clips
 and gold gear references are fetched from that pinned upstream version.
+
+The frame artwork is included in the `assets` folder. Keep the whole extracted
+project folder together when updating.
 
 The app uses OS audio capture, visible game-window images, and simulated key
 presses. Frames are processed in memory. Installation and initial reference

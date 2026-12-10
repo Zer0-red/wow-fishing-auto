@@ -646,62 +646,26 @@ class Fisher:
 # --------------------------------------------------------------------------- #
 def run_gui():
     import tkinter as tk
-    from tkinter import filedialog, font, ttk
+    from tkinter import filedialog, ttk
     from pynput import keyboard
 
     cfg = load_settings()
     bot = Fisher(cfg)
 
-    BG, CARD, FIELD, BORDER = "#141a23", "#202a38", "#151d29", "#3b4b60"
-    TEXT, MUTED, ACCENT = "#f3f6fb", "#b2bfd0", "#78e4ce"
-    ERROR, WARN = "#ff9caa", "#f7ca83"
+    from ui_theme import (ACCENT, BG, BORDER, CARD, ERROR, MUTED, WARN,
+                          FantasyPanel, apply_theme)
 
     root = tk.Tk()
     root.title("Settings")
-    root.configure(bg=BG)
     root.resizable(False, False)
-    body_font = font.Font(root, family="Segoe UI", size=10)
+    body_font = apply_theme(root)
     char = body_font.measure("0")
+    panel = FantasyPanel(root, body_font)
+    panel.pack(fill="both", expand=True)
 
-    style = ttk.Style(root)
-    style.theme_use("clam")
-    style.configure(".", background=BG, foreground=TEXT, font=body_font)
-    style.configure("Card.TFrame", background=CARD)
-    style.configure("Card.TLabel", background=CARD)
-    style.configure("Hint.TLabel", foreground=MUTED)
-    style.configure("CardHint.TLabel", background=CARD, foreground=MUTED)
-    style.configure("Error.TLabel", foreground=ERROR)
-    style.configure("Title.TLabel", font=("Segoe UI", 17, "bold"))
-    style.configure("Section.TLabel", background=CARD, font=("Segoe UI", 10, "bold"))
-    style.configure("Status.TLabel", font=("Segoe UI", 11, "bold"))
-    style.configure("Stat.TLabel", background=CARD, font=("Segoe UI", 15, "bold"))
-    for name, field_color, border_color in (
-        ("TEntry", FIELD, BORDER), ("Bad.TEntry", "#402533", ERROR)
-    ):
-        style.configure(name, fieldbackground=field_color, insertcolor=TEXT, borderwidth=1,
-                        bordercolor=border_color, lightcolor=field_color,
-                        darkcolor=field_color, padding=(7, 4))
-        style.map(name, bordercolor=[("focus", ACCENT if name == "TEntry" else ERROR)])
-    style.configure("Card.TCheckbutton", background=CARD, indicatorbackground=FIELD,
-                    indicatorforeground=TEXT, focuscolor=ACCENT)
-    style.map("Card.TCheckbutton", background=[("active", CARD)],
-              indicatorbackground=[("selected", ACCENT)])
-    for name, bg, fg, hover in (
-        ("Primary", ACCENT, "#10241f", "#a3f1e1"),
-        ("Secondary", CARD, TEXT, "#303e51"),
-    ):
-        button_style = f"{name}.TButton"
-        style.configure(button_style, background=bg, foreground=fg, bordercolor=BORDER,
-                        lightcolor=bg, darkcolor=bg, focuscolor=TEXT if name != "Primary" else fg,
-                        padding=(10, 5), font=("Segoe UI", 10, "bold"))
-        style.map(button_style, background=[("disabled", BG), ("active", hover)],
-                  foreground=[("disabled", MUTED)], bordercolor=[("focus", ACCENT)])
-    style.configure("Audio.Horizontal.TProgressbar", background=ACCENT, troughcolor=FIELD,
-                    bordercolor=FIELD, lightcolor=ACCENT, darkcolor=ACCENT, thickness=4)
-
-    settings = ttk.Frame(root, padding=14)
+    settings = ttk.Frame(panel.content, padding=(10, 0, 10, 8))
     settings.columnconfigure(0, weight=1)
-    ttk.Label(settings, text="Fishing settings", style="Title.TLabel").grid(row=0, sticky="w", pady=(0, 9))
+    ttk.Label(settings, text="Audio settings", style="Title.TLabel").grid(row=0, sticky="w", pady=(0, 9))
 
     settings_grid = ttk.Frame(settings)
     settings_grid.grid(row=1, sticky="ew")
@@ -712,8 +676,10 @@ def run_gui():
     right.grid(row=0, column=1, sticky="new", padx=(4, 0))
 
     def card(parent, title):
-        frame = ttk.Frame(parent, style="Card.TFrame", padding=(10, 7))
-        frame.pack(fill="x")
+        outline = tk.Frame(parent, bg=BORDER, padx=1, pady=1)
+        outline.pack(fill="x")
+        frame = ttk.Frame(outline, style="Card.TFrame", padding=(10, 7))
+        frame.pack(fill="both", expand=True)
         ttk.Label(frame, text=title, style="Section.TLabel").grid(
             row=0, column=0, columnspan=5, sticky="w", pady=(0, 4))
         frame.columnconfigure(0, weight=1)
@@ -759,7 +725,7 @@ def run_gui():
     win_entry.grid(row=3, column=1, sticky="ew", padx=(7, 0), pady=1)
 
     breaks = card(left, "Breaks")
-    breaks.pack_configure(pady=(7, 0))
+    breaks.master.pack_configure(pady=(7, 0))
     brk_var = tk.BooleanVar(value=cfg["breaks"])
     ttk.Checkbutton(breaks, text="Take breaks", variable=brk_var, style="Card.TCheckbutton").grid(
         row=1, column=0, columnspan=5, sticky="w", pady=(0, 2))
@@ -773,7 +739,7 @@ def run_gui():
     row(timing, 4, "No-bite timeout", "timeout", "s")
 
     detection = card(right, "Detection")
-    detection.pack_configure(pady=(7, 0))
+    detection.master.pack_configure(pady=(7, 0))
     splash_path = cfg["splash_wav"]
     check_bobber = tk.BooleanVar(value=cfg["check_bobber"])
     if sys.platform == "win32":
@@ -879,7 +845,7 @@ def run_gui():
         save_settings(cfg)
         return True
 
-    run = ttk.Frame(root, padding=11)
+    run = ttk.Frame(panel.content, padding=(4, 0, 4, 5))
     run.columnconfigure(0, weight=1)
     banner = ttk.Frame(run)
     banner.grid(row=0, sticky="ew")
@@ -889,8 +855,10 @@ def run_gui():
     ttk.Label(banner, textvariable=status_var, style="Status.TLabel", wraplength=34 * char).pack(
         side="left", fill="x", expand=True)
 
-    stats = ttk.Frame(run, style="Card.TFrame", padding=(7, 4))
-    stats.grid(row=1, sticky="ew", pady=(6, 0))
+    stats_outline = tk.Frame(run, bg=BORDER, padx=1, pady=1)
+    stats_outline.grid(row=1, sticky="ew", pady=(8, 0))
+    stats = ttk.Frame(stats_outline, style="Card.TFrame", padding=(7, 6))
+    stats.pack(fill="both", expand=True)
     stat_vars = {}
     for i, name in enumerate(("Attempts", "Bites", "Timeouts", "Time")):
         stats.columnconfigure(i, weight=1, uniform="stat")
