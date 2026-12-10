@@ -151,16 +151,129 @@ class BobberTests(unittest.TestCase):
                     self.assertLess(elapsed[0], 4.2)
 
                     gear = Gear(10, 10, 24, .93)
-                    matches.find.side_effect = [gear, None, gear, gear]
+                    matches.find.side_effect = [None, gear, None, gear, gear]
                     elapsed[0] = 0.0
                     self.assertTrue(bot._confirm_bobber(matches, blank))
-                    self.assertAlmostEqual(elapsed[0], .45)
+                    self.assertAlmostEqual(elapsed[0], .30)
 
     def test_focus_loss_does_not_count_as_failed_confirmation(self):
         bot = fish.Fisher(dict(fish.DEFAULTS))
         with patch.object(bot, "_bobber_frame", return_value=None):
             with patch.object(bot, "_wait_for_game", return_value=False):
                 self.assertIsNone(bot._confirm_bobber(Mock(), np.empty((1, 1, 3))))
+
+    def test_waits_for_old_bobber_to_disappear_without_casting(self):
+        bot = fish.Fisher(dict(fish.DEFAULTS))
+        old = Gear(30, 30, 26, .9)
+        bot.old_bobber = old
+        matcher = Mock()
+        # One missed frame must not count as disappearance.
+        matcher.track.side_effect = [old, None, old, None, None]
+        with patch.object(bot, "_bobber_frame", return_value=np.zeros((80, 80, 3))):
+            with patch.object(fish.time, "sleep"):
+                self.assertTrue(bot._wait_for_old_bobber(matcher))
+        self.assertIsNone(bot.old_bobber)
+        self.assertEqual(matcher.track.call_count, 5)
+
+    def test_old_gear_must_disappear_before_same_location_can_confirm(self):
+        bot = fish.Fisher(dict(fish.DEFAULTS))
+        gear = Gear(30, 30, 26, .9)
+        old_frame = np.zeros((80, 80, 3), dtype=np.uint8)
+        frames = [np.full_like(old_frame, i) for i in range(1, 6)]
+        matcher = Mock()
+        # Baseline has the old gear. Two absent frames release it.
+        matcher.find.side_effect = [gear, None, None, None, gear, gear]
+        matcher.track.side_effect = [gear, None, None]
+        with patch.object(bot, "_bobber_frame", side_effect=frames):
+            with patch.object(fish.time, "sleep"):
+                self.assertTrue(bot._confirm_bobber(matcher, old_frame))
+        self.assertEqual(bot.last_bobber, gear)
+        # Both new detections must use the empty third frame as their baseline.
+        for call in matcher.find.call_args_list[-2:]:
+            np.testing.assert_array_equal(call.args[1], frames[2])
+
+    def test_static_old_bobber_never_confirms(self):
+        bot = fish.Fisher(dict(fish.DEFAULTS))
+        old = Gear(30, 30, 26, .9)
+        matcher = Mock()
+        matcher.find.side_effect = lambda frame, previous=None: old if previous is None else None
+        matcher.track.return_value = old
+        clock = [0.]
+        with patch.object(bot, "_bobber_frame", return_value=np.ones((80, 80, 3))):
+            with patch.object(fish.time, "monotonic", side_effect=lambda: clock[0]):
+                with patch.object(fish.time, "sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+                    self.assertFalse(bot._confirm_bobber(matcher, np.ones((80, 80, 3))))
+        self.assertIsNone(bot.last_bobber)
+
+    def test_no_cast_is_sent_while_old_bobber_is_still_visible(self):
+        bot = fish.Fisher(dict(fish.DEFAULTS, settle=0))
+        bot.game_pid = 123
+        bot.last_bobber = None
+        gear = Gear(30, 30, 26, .9)
+        audio = Mock()
+        audio.read_samples.return_value = np.zeros(2205)
+        detector = Mock()
+        detector.feed.return_value = .95
+        controller = Mock()
+        clock = [0.]
+
+        def confirmed(*_):
+            bot.last_bobber = gear
+            return True
+
+        # No real keys or delays. The first key casts and the second reels.
+        with patch.object(bot, "_wait_for_game", return_value=True), patch.object(bot, "_bobber_frame", return_value=np.ones((80,80,3))):
+            with patch.object(bot, "_press_if_active", return_value=True) as press:
+                with patch.object(bot, "_confirm_bobber", confirmed), patch.object(bot, "_tick", return_value=True):
+                    with patch.object(fish.time, "monotonic", side_effect=lambda: clock[0]):
+                        with patch.object(fish.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+                            visual = Mock()
+                            visual.track.return_value = gear
+                            with self.assertRaisesRegex(RuntimeError, "previous bobber is still visible"):
+                                bot._loop(audio, controller, "f", detector, .66, visual)
+                self.assertEqual(press.call_count, 2)
+
+    def test_bright_water_without_gear_is_not_a_match(self):
+        with tempfile.TemporaryDirectory(dir=".") as scratch:
+            file = Path(scratch) / "gear.png"
+            template = Image.new("RGBA", (29, 29))
+            brush = ImageDraw.Draw(template)
+            brush.ellipse((4, 4, 24, 24), fill=(214, 159, 75, 255))
+            brush.ellipse((9, 9, 19, 19), fill=(56, 42, 30, 255))
+            brush.rectangle((12, 1, 16, 5), fill=(239, 191, 102, 255))
+            template.save(file)
+            y, x = np.indices((180, 240))
+            wave = 22 * np.sin(x / 30 + y / 22)
+            water = np.stack((160 + wave, 125 + wave, 70 + wave), axis=-1).astype(np.uint8)
+            self.assertIsNone(BobberMatcher((file,)).find(water))
+
+    def test_dim_and_intermediate_scale_icons_on_waves(self):
+        with tempfile.TemporaryDirectory(dir=".") as scratch:
+            file = Path(scratch) / "gear.png"
+            icon = Image.new("RGBA", (29, 29))
+            brush = ImageDraw.Draw(icon)
+            brush.ellipse((4, 4, 24, 24), fill=(214, 159, 75, 255))
+            brush.ellipse((9, 9, 19, 19), fill=(56, 42, 30, 255))
+            brush.rectangle((12, 1, 16, 5), fill=(239, 191, 102, 255))
+            brush.rectangle((1, 12, 5, 16), fill=(182, 122, 57, 255))
+            icon.save(file)
+            matcher = BobberMatcher((file,))
+            y, x = np.indices((120, 160))
+            water = np.empty((120, 160, 3), dtype=np.uint8)
+            waves = 30 + 18 * np.sin(x / 8 + y / 12)
+            for channel, offset in enumerate((0, 16, 22)):
+                water[..., channel] = waves + offset
+            for size, light in ((21, .5), (27, .7), (31, 1.0), (39, .6)):
+                scene = Image.fromarray(water)
+                scaled = icon.resize((size, size), Image.Resampling.BICUBIC)
+                rgba = np.asarray(scaled).copy()
+                rgba[..., :3] = (rgba[..., :3] * light).astype(np.uint8)
+                scaled = Image.fromarray(rgba)
+                scene.paste(scaled, (65, 40), scaled.getchannel("A"))
+                hit = matcher.find(np.asarray(scene), water)
+                self.assertIsNotNone(hit, (size, light))
+                self.assertLessEqual(abs(hit.x - (65 + size//2)) + abs(hit.y - (40 + size//2)), 5)
+            self.assertIsNone(matcher.find(water))
 
 
 if __name__ == "__main__":

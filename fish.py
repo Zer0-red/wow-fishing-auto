@@ -248,6 +248,8 @@ class Fisher:
         self.casts = self.bites = self.misses = 0
         self.level = 0.0
         self.best_match = None
+        self.last_bobber = None
+        self.old_bobber = None
         self.elapsed = 0.0          # fishing time, not counting pauses
         self.next_break = None      # in `elapsed` seconds
         self.break_ends = None      # wall clock, while on a break
@@ -407,6 +409,7 @@ class Fisher:
         keep_capture_open = self.game_pid is not None
         recorder_open = False
         unconfirmed = 0
+        self.last_bobber = self.old_bobber = None
         while not self.stopping:
             self._wait_while_paused()
             if self.stopping:
@@ -436,6 +439,12 @@ class Fisher:
                 recorder_open = True
             else:
                 audio.discard_pending()
+            if bobber is not None and self.old_bobber is not None:
+                cleared = self._wait_for_old_bobber(bobber)
+                if cleared is None:
+                    continue
+                if not cleared:
+                    raise RuntimeError("The previous bobber is still visible. Check that looting finished.")
             before = self._bobber_frame() if bobber is not None else None
             if bobber is not None and before is None:
                 continue  # Focus changed while taking the before-cast frame.
@@ -499,6 +508,7 @@ class Fisher:
                     continue
                 if not self._press_if_active(controller, key):
                     continue
+                self.old_bobber = self.last_bobber
                 self.status = "Waiting for loot..."
                 if not self._tick(between(c["loot_min"], c["loot_max"])):
                     continue
@@ -524,9 +534,34 @@ class Fisher:
             raise RuntimeError("The WoW window appears blank. Try windowed or borderless mode.")
         return frame
 
+    def _wait_for_old_bobber(self, matcher):
+        """Wait for two absent frames at the last confirmed bobber position."""
+        deadline = time.monotonic() + BOBBER_TIMEOUT
+        missing = 0
+        while not (self.paused or self.stopping):
+            if time.monotonic() >= deadline:
+                return False
+            self.status = "Waiting for previous bobber to disappear..."
+            frame = self._bobber_frame()
+            if frame is None:
+                return None
+            if matcher.track(frame, self.old_bobber) is None:
+                missing += 1
+                if missing >= 2:
+                    self.old_bobber = None
+                    return True
+            else:
+                missing = 0
+            time.sleep(0.15)
+        return None
+
     def _confirm_bobber(self, matcher, before, read_audio=None):
         deadline = time.monotonic() + BOBBER_TIMEOUT
-        last = None
+        # A session may start while an old bobber is already in the water.
+        # Release its baseline only after seeing it disappear in two frames.
+        previous_gear = matcher.find(before)
+        old_missing = 0
+        recent = []
         while not (self.paused or self.stopping):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -538,14 +573,28 @@ class Fisher:
                 if not self._wait_for_game():
                     return None
                 deadline += time.monotonic() - lost_focus
-                last = None
+                recent.clear()
+                old_missing = 0
                 continue
             if frame.shape != before.shape:
                 raise RuntimeError("The WoW window changed size during the bobber check. Start again.")
             found = matcher.find(frame, before)
-            if found and last and abs(found.x - last.x) + abs(found.y - last.y) <= found.size:
-                return True
-            last = found
+            if previous_gear is not None:
+                old_missing = old_missing + 1 if matcher.track(frame, previous_gear) is None else 0
+                if old_missing >= 2:
+                    # This frame records disappearance. A gear returning at the
+                    # same coordinates in a later frame can be a new bobber.
+                    before = frame.copy()
+                    previous_gear = None
+                    recent.clear()
+                    found = None
+            if found is not None:
+                if any(hit is not None and abs(found.x - hit.x) + abs(found.y - hit.y) <= found.size
+                       for hit in recent):
+                    self.last_bobber = found
+                    return True
+            recent.append(found)
+            recent = recent[-2:]
             if read_audio is None:
                 time.sleep(0.15)
             else:
