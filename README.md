@@ -8,16 +8,29 @@ splash and presses that key.
 On Windows, it captures **WoW's audio**, matches against four original splash
 clips, and checks for the **gold gear above the bobber** before waiting for a bite.
 
-![Settings window](docs/window.png)
+### Settings
+
+The **Audio settings** view keeps session, timing, detection, and break controls
+visible inside the illustrated gold frame.
+
+![Audio settings in the new fantasy interface](docs/audio-settings.png)
 
 The desktop views use an original antique-gold frame, a dark stone palette,
 and blue accents. Every setting stays visible on one screen.
 
 **Start fishing** switches the same window to a compact status view.
 
-![Status window](docs/running.png)
+### Running view
+
+The matching status view shows attempts, bites, timeouts, the audio meter,
+and the best splash score alongside Pause, Stop, and Settings.
+
+![Running status in the new fantasy interface](docs/session-status.png)
 
 ## Install and start on Windows
+
+The entry script is **`soundcheck.py`**. Keep it with the other Python files
+and the `assets` folder when extracting or updating.
 
 Use **Windows 11** and a current Python installation with tkinter.
 Python 3.11 or newer is recommended. Process audio capture requires Windows
@@ -27,11 +40,11 @@ build **20348 or newer**, which excludes most Windows 10 desktop installations.
    and extract the whole folder.
 2. Install **Forever Fishing** in WoW. Set its Fishing Key to **F**, enable
    **Focus Splash Sound**, and enable Auto Loot.
-3. Open PowerShell in the extracted folder containing `fish.py`, then run:
+3. Open PowerShell in the extracted folder containing `soundcheck.py`, then run:
 
    ```powershell
    py -m pip install -r requirements.txt
-   py fish.py
+   py soundcheck.py
    ```
 
 4. Check that the app's **Fishing key** matches the addon's key. Keep **Original
@@ -129,7 +142,7 @@ read your inventory or verify the number of fish collected.
 
 | Problem | What to check |
 |---|---|
-| `No module named 'PIL'` | Pillow is missing. Run `py -m pip install -r requirements.txt`, then launch with `py fish.py` from the same PowerShell window |
+| `No module named 'PIL'` | Pillow is missing. Run `py -m pip install -r requirements.txt`, then launch with `py soundcheck.py` from the same PowerShell window |
 | `No module named 'numpy'` or `pynput` | Reinstall requirements using the same Python launcher you use to run the app |
 | No gold gear found | Keep the gear visible and unobstructed. Try windowed or borderless mode. **Confirm bobber before waiting** can be disabled for audio-only operation |
 | Previous bobber still visible | Check that the catch was looted and the old bobber disappeared. Keep **After a bite** at 1.2–2.0 s initially |
@@ -144,7 +157,7 @@ read your inventory or verify the number of fish collected.
 From the project folder:
 
 ```powershell
-py fish.py --calibrate
+py soundcheck.py --calibrate
 ```
 
 Focus WoW, cast manually, and watch the audio levels and match scores in the
@@ -154,7 +167,7 @@ distinguish a low audio score from a key press or looting problem.
 ### Run without the settings window
 
 ```powershell
-py fish.py --cli
+py soundcheck.py --cli
 ```
 
 This uses saved settings. Focus WoW and press F8 to start. F8, F9, and F10 retain
@@ -163,7 +176,7 @@ their session functions.
 ## Updating
 
 Close the old app before launching a new copy. Download and extract the
-latest ZIP, reinstall its requirements, and run `fish.py` from that folder.
+latest ZIP, reinstall its requirements, and run `soundcheck.py` from that folder.
 You can copy `settings.json` and `.splash-clips` from your previous folder to
 keep your settings and cached references.
 
@@ -178,7 +191,7 @@ process-audio capture and bobber confirmation are Windows-specific.
   Allow the required audio and keyboard permissions.
 
 Install requirements with `python3 -m pip install -r requirements.txt` and
-start with `python3 fish.py`. Keep the game focused. **Sensitivity** (default
+start with `python3 soundcheck.py`. Keep the game focused. **Sensitivity** (default
 `4×`) and **Ignore sounds below** (default `0.02`) control the volume detector.
 Other apps playing through the captured output can trigger it.
 

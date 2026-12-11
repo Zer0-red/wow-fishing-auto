@@ -6,12 +6,12 @@ from unittest.mock import Mock, patch
 import numpy as np
 from PIL import Image, ImageDraw
 
-import fish
+import soundcheck
 from bobber_vision import BobberMatcher, Gear
 
 
 def run_loop(confirmed):
-    bot = fish.Fisher(dict(fish.DEFAULTS))
+    bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS))
     bot.game_pid = 123
     audio = Mock()
     frame = np.ones((16, 16, 3), dtype=np.uint8)
@@ -66,7 +66,7 @@ class BobberTests(unittest.TestCase):
         audio.open.assert_called_once_with()
 
     def test_audio_continues_across_bobber_confirmation(self):
-        bot = fish.Fisher(dict(fish.DEFAULTS, settle=0))
+        bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS, settle=0))
         bot.game_pid = 123
         frame = np.ones((16, 16, 3), dtype=np.uint8)
         audio = Mock()
@@ -98,7 +98,7 @@ class BobberTests(unittest.TestCase):
         audio.discard_pending.assert_not_called()
 
     def test_recent_match_during_confirmation_can_reel_after_confirming(self):
-        bot = fish.Fisher(dict(fish.DEFAULTS, settle=0))
+        bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS, settle=0))
         bot.game_pid = 123
         frame = np.ones((16, 16, 3), dtype=np.uint8)
         audio = Mock()
@@ -133,7 +133,7 @@ class BobberTests(unittest.TestCase):
             run_loop([False, False, False])
 
     def test_confirmation_requires_two_frames_and_times_out_in_four_seconds(self):
-        bot = fish.Fisher(dict(fish.DEFAULTS))
+        bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS))
         blank = np.zeros((8, 8, 3), dtype=np.uint8)
         frame = np.ones_like(blank)
         matches = Mock()
@@ -143,8 +143,8 @@ class BobberTests(unittest.TestCase):
             elapsed[0] += seconds
 
         with patch.object(bot, "_bobber_frame", return_value=frame):
-            with patch.object(fish.time, "monotonic", side_effect=lambda: elapsed[0]):
-                with patch.object(fish.time, "sleep", side_effect=advance):
+            with patch.object(soundcheck.time, "monotonic", side_effect=lambda: elapsed[0]):
+                with patch.object(soundcheck.time, "sleep", side_effect=advance):
                     matches.find.return_value = None
                     self.assertFalse(bot._confirm_bobber(matches, blank))
                     self.assertGreaterEqual(elapsed[0], 4)
@@ -157,26 +157,26 @@ class BobberTests(unittest.TestCase):
                     self.assertAlmostEqual(elapsed[0], .30)
 
     def test_focus_loss_does_not_count_as_failed_confirmation(self):
-        bot = fish.Fisher(dict(fish.DEFAULTS))
+        bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS))
         with patch.object(bot, "_bobber_frame", return_value=None):
             with patch.object(bot, "_wait_for_game", return_value=False):
                 self.assertIsNone(bot._confirm_bobber(Mock(), np.empty((1, 1, 3))))
 
     def test_waits_for_old_bobber_to_disappear_without_casting(self):
-        bot = fish.Fisher(dict(fish.DEFAULTS))
+        bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS))
         old = Gear(30, 30, 26, .9)
         bot.old_bobber = old
         matcher = Mock()
         # One missed frame must not count as disappearance.
         matcher.track.side_effect = [old, None, old, None, None]
         with patch.object(bot, "_bobber_frame", return_value=np.zeros((80, 80, 3))):
-            with patch.object(fish.time, "sleep"):
+            with patch.object(soundcheck.time, "sleep"):
                 self.assertTrue(bot._wait_for_old_bobber(matcher))
         self.assertIsNone(bot.old_bobber)
         self.assertEqual(matcher.track.call_count, 5)
 
     def test_old_gear_must_disappear_before_same_location_can_confirm(self):
-        bot = fish.Fisher(dict(fish.DEFAULTS))
+        bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS))
         gear = Gear(30, 30, 26, .9)
         old_frame = np.zeros((80, 80, 3), dtype=np.uint8)
         frames = [np.full_like(old_frame, i) for i in range(1, 6)]
@@ -185,7 +185,7 @@ class BobberTests(unittest.TestCase):
         matcher.find.side_effect = [gear, None, None, None, gear, gear]
         matcher.track.side_effect = [gear, None, None]
         with patch.object(bot, "_bobber_frame", side_effect=frames):
-            with patch.object(fish.time, "sleep"):
+            with patch.object(soundcheck.time, "sleep"):
                 self.assertTrue(bot._confirm_bobber(matcher, old_frame))
         self.assertEqual(bot.last_bobber, gear)
         # Both new detections must use the empty third frame as their baseline.
@@ -193,20 +193,20 @@ class BobberTests(unittest.TestCase):
             np.testing.assert_array_equal(call.args[1], frames[2])
 
     def test_static_old_bobber_never_confirms(self):
-        bot = fish.Fisher(dict(fish.DEFAULTS))
+        bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS))
         old = Gear(30, 30, 26, .9)
         matcher = Mock()
         matcher.find.side_effect = lambda frame, previous=None: old if previous is None else None
         matcher.track.return_value = old
         clock = [0.]
         with patch.object(bot, "_bobber_frame", return_value=np.ones((80, 80, 3))):
-            with patch.object(fish.time, "monotonic", side_effect=lambda: clock[0]):
-                with patch.object(fish.time, "sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+            with patch.object(soundcheck.time, "monotonic", side_effect=lambda: clock[0]):
+                with patch.object(soundcheck.time, "sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
                     self.assertFalse(bot._confirm_bobber(matcher, np.ones((80, 80, 3))))
         self.assertIsNone(bot.last_bobber)
 
     def test_no_cast_is_sent_while_old_bobber_is_still_visible(self):
-        bot = fish.Fisher(dict(fish.DEFAULTS, settle=0))
+        bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS, settle=0))
         bot.game_pid = 123
         bot.last_bobber = None
         gear = Gear(30, 30, 26, .9)
@@ -225,8 +225,8 @@ class BobberTests(unittest.TestCase):
         with patch.object(bot, "_wait_for_game", return_value=True), patch.object(bot, "_bobber_frame", return_value=np.ones((80,80,3))):
             with patch.object(bot, "_press_if_active", return_value=True) as press:
                 with patch.object(bot, "_confirm_bobber", confirmed), patch.object(bot, "_tick", return_value=True):
-                    with patch.object(fish.time, "monotonic", side_effect=lambda: clock[0]):
-                        with patch.object(fish.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+                    with patch.object(soundcheck.time, "monotonic", side_effect=lambda: clock[0]):
+                        with patch.object(soundcheck.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
                             visual = Mock()
                             visual.track.return_value = gear
                             with self.assertRaisesRegex(RuntimeError, "previous bobber is still visible"):

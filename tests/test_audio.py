@@ -138,12 +138,12 @@ class TestSplash(unittest.TestCase):
         self.assertEqual(backend.read_packet.call_args_list, [call(), call(wait=False), call(wait=False), call()])
 
     def test_windows_recasts_without_reopening_audio(self):
-        import fish
+        import soundcheck
         from unittest.mock import Mock
 
-        cfg = dict(fish.DEFAULTS, settle=0, reaction_min=.1, reaction_max=.1,
+        cfg = dict(soundcheck.DEFAULTS, settle=0, reaction_min=.1, reaction_max=.1,
                    loot_min=.2, loot_max=.2, recast_min=.3, recast_max=.3)
-        bot = fish.Fisher(cfg)
+        bot = soundcheck.Fisher(cfg)
         bot.game_pid = 123
         audio = Mock()
         audio.read_samples.return_value = np.zeros(2205)
@@ -176,13 +176,13 @@ class TestSplash(unittest.TestCase):
         self.assertEqual((bot.casts, bot.bites), (2, 1))
 
     def test_retry_skips_the_wait_without_counting_a_timeout(self):
-        import fish
+        import soundcheck
         from unittest.mock import Mock
 
         with self.assertRaisesRegex(ValueError, "reserved"):
-            fish.parse_key("F9")
+            soundcheck.parse_key("F9")
 
-        bot = fish.Fisher(dict(fish.DEFAULTS, settle=0))
+        bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS, settle=0))
         bot.game_pid = 123
         self.assertIsNone(bot.request_retry())
         self.assertFalse(bot.retry_requested)
@@ -228,12 +228,12 @@ class TestSplash(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32", "requires Windows process APIs")
     def test_windows_capture_failure_prevents_cast_and_checks_pid(self):
-        import fish
+        import soundcheck
         from unittest.mock import Mock
 
         with self.assertRaisesRegex(RuntimeError, "does not belong"):
-            fish.verify_wow_process(os.getpid())
-        bot = fish.Fisher(dict(fish.DEFAULTS))
+            soundcheck.verify_wow_process(os.getpid())
+        bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS))
         audio = Mock()
         audio.open.side_effect = RuntimeError("no process audio")
         controller = Mock()
@@ -241,9 +241,9 @@ class TestSplash(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "no process audio"):
                 bot._loop(audio, controller, "f", None, None)
         controller.press.assert_not_called()
-        with patch.object(fish, "focused_game_pid", return_value=124):
+        with patch.object(soundcheck, "focused_game_pid", return_value=124):
             with self.assertRaisesRegex(RuntimeError, "process changed"):
-                fish.game_focused(bot.cfg, 123)
+                soundcheck.game_focused(bot.cfg, 123)
 
     @unittest.skipUnless(sys.platform == "win32" and os.getenv("WOWFISH_NATIVE_AUDIO_TEST") == "1",
                          "enable WOWFISH_NATIVE_AUDIO_TEST for real WASAPI capture")
