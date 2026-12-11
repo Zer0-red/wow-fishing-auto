@@ -59,6 +59,20 @@ Later starts use the cached files offline.
 
 ## Controls
 
+To confirm casts using the addon's **red bobber marker**, leave **Confirm bobber
+before waiting** enabled. Save a small close-up PNG of the marker (include a
+little padding around it) and set its path in the PowerShell window you use to
+launch the app:
+
+```powershell
+$env:WOWFISH_BOBBER_MARKER = (Resolve-Path .\fishing-marker.png).Path
+py soundcheck.py
+```
+
+In this mode, the app checks the red marker's shape and colour. A fresh
+PowerShell window uses the default gold gear detector unless you set the path.
+The red marker should be visible during the cast and disappear after reeling in.
+
 | Control | Action |
 |---|---|
 | Start fishing | Save the settings and start a session |
@@ -80,14 +94,19 @@ when the game is focused again.
    and its child processes.
 2. **Cast and confirm.** It sends the fishing key and looks for a newly visible
    gold interact gear using the calibrated OpenCV matcher from
-   **wow-fishing-forever**. On the first cast, it waits about **1.5 seconds** for
+   **wow-fishing-forever**, or for the red marker if configured above. On the
+   first cast, it waits about **1.5 seconds** for
    landing, measures the icon's size, and derives its visual match threshold.
    This first measurement can take several seconds and has a separate **20-second**
    limit. Two nearby matches across three frames confirm the cast. Later casts
-   reuse the measured size; repeated misses trigger a new measurement.
+   reuse the measured size. Empty frames alone do not trigger another size scan;
+   two failed cast attempts request a new measurement on the next attempt.
    If no gear is confirmed within about **4 seconds**, excluding size-measurement
-   time, it retries after the configured recast pause. Three unconfirmed attempts
-   stop the session.
+   time, it allows at least **8 seconds from the fishing key press** before
+   retrying, plus the configured recast pause. This gives the addon time to apply
+   a lure when that key press did not produce a cast. A size-measurement timeout
+   also goes through recovery instead of stopping immediately. Three unconfirmed
+   attempts still stop the session.
 3. **Listen for the splash.** It compares the sound's frequency pattern over
    time against the four reference clips. The matcher also accepts quieter
    splash recordings. Audio continues to be processed during the bobber check.
@@ -108,6 +127,11 @@ the settings still controls splash audio only.
 The initial measurement is slower than a cached lookup. Very small, dim, or
 partly covered gears can still fail, and similar sounds or UI shapes can cause
 errors. A match in a screenshot does not establish reliability in live gameplay.
+
+Lure recovery is a timed allowance, not a reading of the addon's lure state.
+Normal confirmed casts do not receive this extra wait. If an addon action takes
+longer than eight seconds, another attempt may still be unconfirmed; the existing
+three-attempt limit prevents endless retries. Pause and Stop interrupt the wait.
 
 ## Settings
 
@@ -145,6 +169,7 @@ a duration of at most five seconds. **Use originals** restores the four defaults
 | Best splash match `0.58 / 0.66` | Best score this cast, followed by the required threshold |
 | Checking for bobber… | Looking for visual confirmation before the normal splash wait |
 | Measuring bobber size… | Automatically finding the gear size and visual threshold; later casts reuse these |
+| No bobber yet. Waiting for addon/lure before retry… | Giving the addon time to finish a possible lure application before pressing the fishing key again |
 | Waiting for loot… | Applying the **After a bite** delay |
 | Preparing next cast… | Applying the **Before recasting** delay |
 | Waiting for previous bobber to disappear… | Waiting for the old gear to clear before sending the next cast |
@@ -159,7 +184,8 @@ read your inventory or verify the number of fish collected.
 | `No module named 'PIL'` | Pillow is missing. Run `py -m pip install -r requirements.txt`, then launch with `py soundcheck.py` from the same PowerShell window |
 | `No module named 'numpy'` or `pynput` | Reinstall requirements using the same Python launcher you use to run the app |
 | `No module named 'cv2'` | Reinstall requirements with `py -m pip install -r requirements.txt` to add OpenCV |
-| Bobber size scan exceeds 20 seconds | Try a smaller game window; the initial full scale scan needs more work than a cached lookup |
+| Bobber size scan repeatedly reaches 20 seconds | An unconfirmed attempt now waits and retries. If this keeps happening, try a smaller game window; the initial full scale scan needs more work than a cached lookup |
+| Lure application temporarily leaves no bobber | Keep the addon enabled; the app waits until at least eight seconds after the key press before retrying. It preserves the known gear size during the first recovery retry |
 | No gold gear found | Keep the gear visible and unobstructed. Try windowed or borderless mode. **Confirm bobber before waiting** can be disabled for audio-only operation |
 | Previous bobber still visible | Check that the catch was looted and the old bobber disappeared. Keep **After a bite** at 1.2–2.0 s initially |
 | A catch is followed by a rejected cast | A very short loot delay may send the next key before the addon is ready. Restore the default **After a bite** range |

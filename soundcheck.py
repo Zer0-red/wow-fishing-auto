@@ -18,6 +18,7 @@ Hotkeys (work while the game has focus): F8 start/pause, F9 retry, F10 stop.
 """
 
 import json
+import os
 import random
 import sys
 import threading
@@ -33,6 +34,7 @@ from splash_references import gear_templates, original_splash_clips
 SAMPLE_RATE = 48000
 CHUNK_SEC = 0.05  # 50 ms audio blocks
 BOBBER_TIMEOUT = 4.0
+ADDON_RECOVERY_SECONDS = 8.0
 MAX_UNCONFIRMED_CASTS = 3
 SETTINGS_FILE = Path(__file__).with_name("settings.json")
 SPLASH_CACHE = Path(__file__).with_name(".splash-clips")
@@ -367,10 +369,17 @@ class Fisher:
 
                 matcher = windows_matcher(self.cfg, rate, check_cancel)
                 if self.cfg["check_bobber"]:
-                    from bobber_vision import BobberMatcher
+                    marker_path = os.environ.get("WOWFISH_BOBBER_MARKER")
+                    if marker_path:
+                        from marker_vision import MarkerMatcher
 
-                    self.status = "Loading bobber references..."
-                    bobber = BobberMatcher(gear_templates(SPLASH_CACHE / "gear", check_cancel))
+                        self.status = "Loading red bobber marker..."
+                        bobber = MarkerMatcher(Path(marker_path).expanduser())
+                    else:
+                        from bobber_vision import BobberMatcher
+
+                        self.status = "Loading bobber references..."
+                        bobber = BobberMatcher(gear_templates(SPLASH_CACHE / "gear", check_cancel))
 
             end = time.monotonic() + delay
             while time.monotonic() < end and not self.stopping:
@@ -454,6 +463,7 @@ class Fisher:
                 continue
             self.casts += 1
             t_cast = time.time()
+            cast_started = time.monotonic()
             self.best_match = None
             if matcher is not None:
                 matcher.reset()
@@ -475,8 +485,18 @@ class Fisher:
                         continue  # Stop, pause or focus loss: no automatic retry decision.
                     unconfirmed += 1
                     if unconfirmed >= MAX_UNCONFIRMED_CASTS:
-                        raise RuntimeError("No gold bobber gear after 3 attempts. Check that the icon is visible.")
-                    self.status = "No bobber found. Retrying..."
+                        raise RuntimeError("No bobber marker after 3 attempts. Check the addon, lure, and marker visibility.")
+                    # The addon may have used this key press to apply a lure
+                    # instead of casting. Give that action time to finish.
+                    # Keep a known icon size through the first recovery retry;
+                    # an empty scene is not evidence that the UI scale changed.
+                    if unconfirmed >= 2:
+                        bobber.request_calibration()
+                    self.status = "No bobber yet. Waiting for addon/lure before retry..."
+                    recovery = max(0.0, ADDON_RECOVERY_SECONDS - (time.monotonic() - cast_started))
+                    if not self._tick(recovery):
+                        continue
+                    self.status = "Retrying cast..."
                     self._tick(between(c["recast_min"], c["recast_max"]))
                     continue
                 unconfirmed = 0
@@ -634,14 +654,16 @@ class Fisher:
             except SearchInterrupted:
                 return None
             except CalibrationExpired:
-                raise RuntimeError("Bobber size scan took more than 20 seconds. Try a smaller game window.")
+                # An addon action can leave no icon to measure. Recover like
+                # any other unconfirmed cast; keep the outer retry limit.
+                return False
             if measuring:
                 # A valid sweep must still get a second, fresh confirmation.
                 spent = time.monotonic() - scan_start
                 deadline += spent
                 scan_allowance -= spent
                 if scan_allowance <= 0:
-                    raise RuntimeError("Bobber size scan took more than 20 seconds. Try a smaller game window.")
+                    return False
             if self.paused or self.stopping:
                 return None
             if found is not None:
