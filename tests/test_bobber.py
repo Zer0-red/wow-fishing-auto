@@ -38,6 +38,25 @@ def run_loop(confirmed):
 
 
 class BobberTests(unittest.TestCase):
+    def test_splash_timeout_score_stays_visible_during_next_cast(self):
+        bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS))
+        bot.game_pid = 123
+        waits = iter((1, 2))
+
+        def listen(*_):
+            if next(waits) == 1:
+                bot.best_match = .61
+            else:
+                self.assertIsNone(bot.best_match)
+                self.assertEqual(bot.last_timeout_score, .61)
+                bot.stop()
+            return False, False
+
+        with patch.object(bot, "_wait_for_game", return_value=True), patch.object(bot, "_press_if_active", return_value=True):
+            with patch.object(bot, "_tick", return_value=True), patch.object(bot, "_listen_for_bite", side_effect=listen):
+                bot._loop(Mock(), Mock(), "f", Mock(), .66)
+        self.assertEqual(bot.misses, 1)
+
     def test_new_template_hit_ignores_static_gear(self):
         with tempfile.TemporaryDirectory(dir=".") as scratch:
             file = Path(scratch) / "test-gear.png"
