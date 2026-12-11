@@ -44,21 +44,22 @@ DEFAULTS = {
     "key": "f",
     "device": "",
     "splash_wav": "",
+    "bobber_marker": "",
     "match_threshold": 0.66,
     "check_bobber": True,
     "game_window": DEFAULT_GAME_WINDOW,  # only press keys while this is the active window
     # timing (seconds)
     "reaction_min": 0.1, "reaction_max": 0.8,   # splash -> press F
     "recast_min": 0.2, "recast_max": 0.6,       # pause before the next cast
-    "loot_min": 1.2, "loot_max": 2.0,           # wait after reeling in
-    "timeout": 22.0,                            # no splash by then = no fish
+    "loot_min": 0.4, "loot_max": 1.2,           # wait after reeling in
+    "timeout": 30.0,                            # no splash by then = no fish
     "settle": 2.0,                              # ignore audio after casting
     # detection
     "ratio": 4.0,                               # splash vs background loudness
     "min_level": 0.02,                          # ignore anything quieter
     # session (minutes)
     "max_minutes": 0,                           # 0 = no limit
-    "breaks": False,
+    "breaks": True,
     "break_every_min": 20, "break_every_max": 40,
     "break_len_min": 1, "break_len_max": 5,
 }
@@ -66,6 +67,8 @@ DEFAULTS = {
 
 def load_settings():
     cfg = dict(DEFAULTS)
+    # Import the previous launch option until a marker preference is saved.
+    cfg["bobber_marker"] = os.environ.get("WOWFISH_BOBBER_MARKER", "")
     if SETTINGS_FILE.exists():
         try:
             cfg.update({k: v for k, v in json.loads(SETTINGS_FILE.read_text()).items()
@@ -75,8 +78,9 @@ def load_settings():
     # Older settings allowed an empty title to turn off the Windows guard.
     title = cfg["game_window"]
     cfg["game_window"] = title.strip() if isinstance(title, str) and title.strip() else DEFAULT_GAME_WINDOW
-    if not isinstance(cfg["splash_wav"], str):
-        cfg["splash_wav"] = ""
+    for path_setting in ("splash_wav", "bobber_marker"):
+        if not isinstance(cfg[path_setting], str):
+            cfg[path_setting] = ""
     return cfg
 
 
@@ -84,7 +88,8 @@ def save_settings(cfg):
     try:
         SETTINGS_FILE.write_text(json.dumps(cfg, indent=2))
     except OSError:
-        pass
+        return False
+    return True
 
 
 def between(lo, hi):
@@ -249,6 +254,7 @@ class Fisher:
         self.casts = self.bites = self.misses = 0
         self.level = 0.0
         self.best_match = None
+        self.last_timeout_score = None
         self.last_bobber = None
         self.old_bobber = None
         self.elapsed = 0.0          # fishing time, not counting pauses
@@ -270,6 +276,7 @@ class Fisher:
             return
         self.paused = self.stopping = False
         self.casts = self.bites = self.misses = 0
+        self.last_timeout_score = None
         self.elapsed = 0.0
         self.next_break = None
         self.thread = threading.Thread(target=self._run, args=(delay,), daemon=True)
@@ -369,7 +376,7 @@ class Fisher:
 
                 matcher = windows_matcher(self.cfg, rate, check_cancel)
                 if self.cfg["check_bobber"]:
-                    marker_path = os.environ.get("WOWFISH_BOBBER_MARKER")
+                    marker_path = self.cfg["bobber_marker"]
                     if marker_path:
                         from marker_vision import MarkerMatcher
 
@@ -536,6 +543,7 @@ class Fisher:
                     continue
                 self.status = "Preparing next cast..."
             else:
+                self.last_timeout_score = self.best_match
                 self.misses += 1
                 self.status = "No splash detected. Recasting..."
 
@@ -724,7 +732,7 @@ class Fisher:
 # --------------------------------------------------------------------------- #
 def run_gui():
     import tkinter as tk
-    from tkinter import filedialog, ttk
+    from tkinter import filedialog, messagebox, ttk
     from pynput import keyboard
 
     cfg = load_settings()
@@ -820,6 +828,7 @@ def run_gui():
     detection.master.pack_configure(pady=(7, 0))
     splash_path = cfg["splash_wav"]
     check_bobber = tk.BooleanVar(value=cfg["check_bobber"])
+    marker_name = tk.StringVar()
     if sys.platform == "win32":
         clip_name = tk.StringVar()
 
@@ -853,6 +862,44 @@ def run_gui():
         show_clip()
         ttk.Checkbutton(detection, text="Confirm bobber before waiting", variable=check_bobber,
                         style="Card.TCheckbutton").grid(row=4, column=0, columnspan=5, sticky="w", pady=(5, 0))
+
+        def show_marker():
+            path = cfg["bobber_marker"]
+            marker_name.set(f"Marker: {Path(path).name}" if path else "Marker: Gold gear")
+            gear_button.state(["!disabled"] if path else ["disabled"])
+
+        def set_marker(path):
+            updated = dict(cfg, bobber_marker=path)
+            if not save_settings(updated):
+                messagebox.showerror("Bobber marker", "Could not save settings.json.", parent=root)
+                return
+            cfg["bobber_marker"] = path
+            show_marker()
+
+        def choose_marker():
+            path = filedialog.askopenfilename(parent=root, title="Choose a red bobber marker close-up",
+                                              filetypes=[("PNG image", "*.png")])
+            if not path:
+                return
+            from marker_vision import MarkerMatcher
+
+            try:
+                MarkerMatcher(path)
+            except (ImportError, ValueError) as error:
+                messagebox.showerror("Bobber marker", str(error), parent=root)
+                return
+            set_marker(path)
+
+        ttk.Label(detection, textvariable=marker_name, style="CardHint.TLabel", wraplength=31 * char).grid(
+            row=5, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        marker_actions = ttk.Frame(detection, style="Card.TFrame")
+        marker_actions.grid(row=6, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        gear_button = ttk.Button(marker_actions, text="Use gold gear", style="Secondary.TButton",
+                                 command=lambda: set_marker(""))
+        gear_button.pack(side="left")
+        ttk.Button(marker_actions, text="Choose marker…", style="Secondary.TButton",
+                   command=choose_marker).pack(side="left", padx=(5, 0))
+        show_marker()
     else:
         row(detection, 1, "Sensitivity", "ratio", "×")
         row(detection, 2, "Ignore sounds below", "min_level")
@@ -920,7 +967,10 @@ def run_gui():
         error_label.grid_remove()
         cfg.update(values, key=key, breaks=brk_var.get(), game_window=title or DEFAULT_GAME_WINDOW,
                    splash_wav=splash_path, check_bobber=check_bobber.get())
-        save_settings(cfg)
+        if not save_settings(cfg):
+            error_var.set("Could not save settings.json.")
+            error_label.grid(row=2, sticky="w", pady=(7, 0))
+            return False
         return True
 
     run = ttk.Frame(panel.content, padding=(4, 0, 4, 5))
@@ -1031,6 +1081,10 @@ def run_gui():
         info = []
         if bot.best_match is not None:
             info.append(f"Best splash match {bot.best_match:.2f} / {float(cfg['match_threshold']):.2f}")
+        if sys.platform == "win32" and bot.misses:
+            score = bot.last_timeout_score
+            result = f"{score:.2f} / {float(cfg['match_threshold']):.2f}" if score is not None else "no usable match"
+            info.append(f"Last timeout: {result}")
         if cfg["max_minutes"]:
             info.append(f"Stops at {fmt_time(cfg['max_minutes'] * 60)}")
         if cfg["breaks"] and bot.next_break is not None and bot.break_ends is None:

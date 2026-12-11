@@ -59,19 +59,13 @@ Later starts use the cached files offline.
 
 ## Controls
 
-To confirm casts using the addon's **red bobber marker**, leave **Confirm bobber
-before waiting** enabled. Save a small close-up PNG of the marker (include a
-little padding around it) and set its path in the PowerShell window you use to
-launch the app:
-
-```powershell
-$env:WOWFISH_BOBBER_MARKER = (Resolve-Path .\fishing-marker.png).Path
-py soundcheck.py
-```
-
-In this mode, the app checks the red marker's shape and colour. A fresh
-PowerShell window uses the default gold gear detector unless you set the path.
-The red marker should be visible during the cast and disappear after reeling in.
+To use the addon's **red bobber marker**, leave **Confirm bobber before waiting**
+enabled and click **Choose marker…** in Settings. Select a close-up PNG with a
+little padding around the marker. The app saves the path in `settings.json`
+immediately, so you can launch normally next time. Keep the PNG at that path.
+Click **Use gold gear** to switch back. If you have the old PowerShell marker
+variable set, pressing **Start fishing** also saves that path as your preference
+the first time.
 
 | Control | Action |
 |---|---|
@@ -140,13 +134,13 @@ three-attempt limit prevents endless retries. Pause and Stop interrupt the wait.
 | Fishing key | `f` | Same key as the addon's Fishing Key. Single characters and names such as `space` or `f5` are supported |
 | Stop after | `0` min | Session fishing-time limit. `0` means unlimited |
 | WoW window title | `World of Warcraft` | Exact window title, ignoring case. Required on Windows |
-| Take breaks | Off | Enable periodic breaks |
+| Take breaks | On | Enable periodic breaks |
 | Break every | 20–40 min | Range for scheduling breaks |
 | Break length | 1–5 min | Duration of each break |
 | Reaction delay | 0.1–0.8 s | Delay after a splash match before pressing the key |
-| After a bite | 1.2–2.0 s | Time allowed for looting after reeling in |
+| After a bite | 0.4–1.2 s | Time allowed for looting after reeling in |
 | Before recasting | 0.2–0.6 s | Additional pause before the next cast |
-| No-bite timeout | 22 s | Time from a cast attempt before retrying when no splash matched |
+| No-bite timeout | 30 s | Time from a cast attempt before retrying when no splash matched |
 | Match threshold | `0.66` | Windows splash similarity required to trigger. Higher requires a closer match |
 | Confirm bobber before waiting | On | Windows visual confirmation and automatic retry |
 
@@ -167,6 +161,7 @@ a duration of at most five seconds. **Use originals** restores the four defaults
 | Timeouts | Splash waits that expired without a match |
 | Time | Recorded session fishing time |
 | Best splash match `0.58 / 0.66` | Best score this cast, followed by the required threshold |
+| Last timeout `0.58 / 0.66` | Best score from the most recent cast that timed out, or “no usable match” if no comparison returned a score. The audio bar shows signal level, which can rise for other sounds too |
 | Checking for bobber… | Looking for visual confirmation before the normal splash wait |
 | Measuring bobber size… | Automatically finding the gear size and visual threshold; later casts reuse these |
 | No bobber yet. Waiting for addon/lure before retry… | Giving the addon time to finish a possible lure application before pressing the fishing key again |
@@ -189,7 +184,7 @@ read your inventory or verify the number of fish collected.
 | No gold gear found | Keep the gear visible and unobstructed. Try windowed or borderless mode. **Confirm bobber before waiting** can be disabled for audio-only operation |
 | Previous bobber still visible | Check that the catch was looted and the old bobber disappeared. Keep **After a bite** at 1.2–2.0 s initially |
 | A catch is followed by a rejected cast | A very short loot delay may send the next key before the addon is ready. Restore the default **After a bite** range |
-| Waiting 22 s although no bobber went out | Enable the bobber check, or press F9 during the splash wait to retry |
+| Waiting for a bite although no bobber went out | Enable the bobber check, or press F9 during the splash wait to retry |
 | A splash is audible but the app keeps waiting | Check **Focus Splash Sound**, **Use originals**, and the best-match score. Use calibration mode below to inspect the audio |
 | Audio or game process error | Stop and start a new session. Restarting WoW changes its process ID |
 | Reference download fails | First use needs access to GitHub. Try again when connected. A custom WAV can replace the splash clips, but the bobber check also needs its gear references |
