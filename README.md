@@ -59,6 +59,20 @@ Later starts use the cached files offline.
 
 ## Controls
 
+To confirm casts using the addon's **red bobber marker**, leave **Confirm bobber
+before waiting** enabled. Save a small close-up PNG of the marker (include a
+little padding around it) and set its path in the PowerShell window you use to
+launch the app:
+
+```powershell
+$env:WOWFISH_BOBBER_MARKER = (Resolve-Path .\fishing-marker.png).Path
+py soundcheck.py
+```
+
+In this mode, the app checks the red marker's shape and colour. A fresh
+PowerShell window uses the default gold gear detector unless you set the path.
+The red marker should be visible during the cast and disappear after reeling in.
+
 | Control | Action |
 |---|---|
 | Start fishing | Save the settings and start a session |
@@ -80,7 +94,8 @@ when the game is focused again.
    and its child processes.
 2. **Cast and confirm.** It sends the fishing key and looks for a newly visible
    gold interact gear using the calibrated OpenCV matcher from
-   **wow-fishing-forever**. On the first cast, it waits about **1.5 seconds** for
+   **wow-fishing-forever**, or for the red marker if configured above. On the
+   first cast, it waits about **1.5 seconds** for
    landing, measures the icon's size, and derives its visual match threshold.
    This first measurement can take several seconds and has a separate **20-second**
    limit. Two nearby matches across three frames confirm the cast. Later casts

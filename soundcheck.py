@@ -18,6 +18,7 @@ Hotkeys (work while the game has focus): F8 start/pause, F9 retry, F10 stop.
 """
 
 import json
+import os
 import random
 import sys
 import threading
@@ -368,10 +369,17 @@ class Fisher:
 
                 matcher = windows_matcher(self.cfg, rate, check_cancel)
                 if self.cfg["check_bobber"]:
-                    from bobber_vision import BobberMatcher
+                    marker_path = os.environ.get("WOWFISH_BOBBER_MARKER")
+                    if marker_path:
+                        from marker_vision import MarkerMatcher
 
-                    self.status = "Loading bobber references..."
-                    bobber = BobberMatcher(gear_templates(SPLASH_CACHE / "gear", check_cancel))
+                        self.status = "Loading red bobber marker..."
+                        bobber = MarkerMatcher(Path(marker_path).expanduser())
+                    else:
+                        from bobber_vision import BobberMatcher
+
+                        self.status = "Loading bobber references..."
+                        bobber = BobberMatcher(gear_templates(SPLASH_CACHE / "gear", check_cancel))
 
             end = time.monotonic() + delay
             while time.monotonic() < end and not self.stopping:
@@ -477,7 +485,7 @@ class Fisher:
                         continue  # Stop, pause or focus loss: no automatic retry decision.
                     unconfirmed += 1
                     if unconfirmed >= MAX_UNCONFIRMED_CASTS:
-                        raise RuntimeError("No gold bobber gear after 3 attempts. Check the addon, lure, and icon visibility.")
+                        raise RuntimeError("No bobber marker after 3 attempts. Check the addon, lure, and marker visibility.")
                     # The addon may have used this key press to apply a lure
                     # instead of casting. Give that action time to finish.
                     # Keep a known icon size through the first recovery retry;

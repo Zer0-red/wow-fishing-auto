@@ -130,7 +130,7 @@ class BobberTests(unittest.TestCase):
         audio.read_samples.assert_called_once_with()
 
     def test_no_bobber_stops_after_three_unconfirmed_casts(self):
-        with self.assertRaisesRegex(RuntimeError, "No gold bobber gear after 3 attempts"):
+        with self.assertRaisesRegex(RuntimeError, "No bobber marker after 3 attempts"):
             run_loop([False, False, False])
 
     def test_confirmation_requires_two_frames_and_times_out_in_four_seconds(self):

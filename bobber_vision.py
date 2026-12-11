@@ -87,6 +87,21 @@ class BobberMatcher:
             else:
                 self._absent = 0
 
+        hit = self._find_candidate(current, progress)
+        if hit is None:
+            self._region = None
+            return None
+
+        if self._before is not None:
+            old = self.track(self._before, hit)
+            if old is not None and max(abs(old.x-hit.x), abs(old.y-hit.y)) <= hit.size:
+                self._blocked = old
+                return None
+        h, w = current.shape[:2]
+        self._region = Region.around(hit.x, hit.y, w, h)
+        return hit
+
+    def _find_candidate(self, current, progress):
         bgr = self._bgr(current)
         hit = None
         if self.matcher is not None and not self._recalibrate:
@@ -102,17 +117,6 @@ class BobberMatcher:
                 self.matcher = IconMatcher(template_for_size(self.templates, cal.icon_size_px))
                 self._recalibrate = False
                 hit = Gear(cal.x, cal.y, cal.icon_size_px, cal.score)
-        if hit is None:
-            self._region = None
-            return None
-
-        if self._before is not None:
-            old = self.track(self._before, hit)
-            if old is not None and max(abs(old.x-hit.x), abs(old.y-hit.y)) <= hit.size:
-                self._blocked = old
-                return None
-        h, w = current.shape[:2]
-        self._region = Region.around(hit.x, hit.y, w, h)
         return hit
 
     def track(self, frame, gear):
