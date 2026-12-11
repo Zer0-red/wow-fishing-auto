@@ -284,10 +284,10 @@ class BobberTests(unittest.TestCase):
                 scene.paste(scaled, (65, 40), scaled.getchannel("A"))
                 hit = matcher.find(np.asarray(scene), water)
                 # Like upstream, a cached size is tried first. Repeated misses
-                # trigger a new scale sweep if the on-screen UI size changed.
-                for _ in range(2):
-                    if hit is None:
-                        hit = matcher.find(np.asarray(scene), water)
+                # after recovery retries can request a new scale sweep.
+                if hit is None and size != 21:
+                    matcher.request_calibration()
+                    hit = matcher.find(np.asarray(scene), water)
                 if size == 21:
                     # The upstream calibration deliberately rejects this
                     # low-detail drawing: its scale peak is below 0.25.
@@ -336,8 +336,101 @@ class BobberTests(unittest.TestCase):
                     if cancel:
                         self.assertIsNone(bot._confirm_bobber(matcher, np.zeros((80, 80, 3))))
                     else:
-                        with self.assertRaisesRegex(RuntimeError, "20 seconds"):
-                            bot._confirm_bobber(matcher, np.zeros((80, 80, 3)))
+                        self.assertFalse(bot._confirm_bobber(matcher, np.zeros((80, 80, 3))))
+
+    def test_empty_frames_keep_the_known_size_until_recalibration_is_requested(self):
+        with tempfile.TemporaryDirectory(dir=".") as scratch:
+            matcher, blank, frame = self.gear_scene(scratch)
+            self.assertIsNotNone(matcher.find(frame))
+            size, threshold = matcher.last_size, matcher.threshold
+            matcher.begin_cast(blank)
+            with patch("bobber_vision.calibrate_icon_scale", side_effect=AssertionError("empty frames must not trigger a scan")):
+                for _ in range(5):
+                    self.assertIsNone(matcher.find(blank))
+            self.assertFalse(matcher.needs_calibration)
+            self.assertEqual((matcher.last_size, matcher.threshold), (size, threshold))
+            matcher.request_calibration()
+            self.assertTrue(matcher.needs_calibration)
+            self.assertIsNotNone(matcher.find(frame))
+            self.assertFalse(matcher.needs_calibration)
+
+    def test_lure_action_gets_time_to_finish_before_the_next_cast(self):
+        bot, presses, waits, visual = self.run_addon_recovery([False, True])
+        self.assertEqual(len(presses), 2)
+        # Simulated lure application completes at 6 s. The second key must not
+        # interrupt it, even with recast settings shortened to 0.1 s.
+        self.assertGreaterEqual(presses[1], 8.)
+        self.assertLess(presses[1], 8.2)
+        self.assertEqual(bot.casts, 2)
+        self.assertEqual(bot.misses, 0)
+        self.assertTrue(any("addon/lure" in status for _, status in waits))
+        visual.request_calibration.assert_not_called()
+
+    def test_recalibration_waits_until_two_failed_casts_after_recovery(self):
+        _, presses, _, visual = self.run_addon_recovery([False, False, True])
+        self.assertEqual(len(presses), 3)
+        self.assertGreaterEqual(presses[1] - presses[0], 8.)
+        self.assertGreaterEqual(presses[2] - presses[1], 8.)
+        visual.request_calibration.assert_called_once_with()
+
+    def test_confirmed_cast_does_not_get_an_addon_recovery_delay(self):
+        _, presses, waits, visual = self.run_addon_recovery([True])
+        self.assertEqual(len(presses), 1)
+        self.assertFalse(any("addon/lure" in status for _, status in waits))
+        visual.request_calibration.assert_not_called()
+
+    def test_stop_or_pause_during_addon_wait_prevents_the_retry_key(self):
+        for control in ("stop", "pause"):
+            _, presses, _, _ = self.run_addon_recovery([False], interrupt=control)
+            self.assertEqual(len(presses), 1, control)
+
+    @staticmethod
+    def run_addon_recovery(outcomes, interrupt=None):
+        bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS, recast_min=.1, recast_max=.1))
+        bot.game_pid = 123
+        clock = [0.]
+        presses, waits = [], []
+        result = iter(outcomes)
+        visual = Mock()
+        audio = Mock()
+
+        def press(*_):
+            presses.append(clock[0])
+            return True
+
+        def confirm(*_):
+            confirmed = next(result)
+            if not confirmed:
+                clock[0] += soundcheck.BOBBER_TIMEOUT
+            return confirmed
+
+        def tick(seconds):
+            waits.append((seconds, bot.status))
+            if interrupt and "addon/lure" in bot.status:
+                if interrupt == "pause":
+                    bot.paused = True
+                else:
+                    bot.stop()
+                return False
+            clock[0] += seconds
+            bot.elapsed += seconds
+            return True
+
+        def finish(*_):
+            bot.stop()
+            return False, False
+
+        def paused():
+            # A real pause waits for user input. End this test at that point,
+            # after checking that no retry key was sent while paused.
+            if bot.paused:
+                bot.stop()
+
+        with patch.object(soundcheck.time, "monotonic", side_effect=lambda: clock[0]), patch.object(soundcheck.time, "time", side_effect=lambda: clock[0]):
+            with patch.object(bot, "_wait_for_game", return_value=True), patch.object(bot, "_wait_while_paused", paused), patch.object(bot, "_bobber_frame", return_value=np.ones((80, 80, 3))):
+                with patch.object(bot, "_press_if_active", press), patch.object(bot, "_confirm_bobber", confirm), patch.object(bot, "_tick", tick), patch.object(bot, "_listen_for_bite", finish):
+                    bot._loop(audio, Mock(), "f", Mock(), .66, visual)
+        return bot, presses, waits, visual
 
     def test_audio_is_consumed_continuously_while_scale_scan_runs(self):
         bot = soundcheck.Fisher(dict(soundcheck.DEFAULTS))

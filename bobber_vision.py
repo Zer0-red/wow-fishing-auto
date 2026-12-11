@@ -42,11 +42,16 @@ class BobberMatcher:
         self.threshold = ICON_THRESHOLD
         self.last_size = None
         self.calibration = None
+        self._recalibrate = False
         self.begin_cast(None)
 
     @property
     def needs_calibration(self):
-        return self.matcher is None or self._misses >= 2
+        return self.matcher is None or self._recalibrate
+
+    def request_calibration(self):
+        """Recheck size after recovery retries, not merely two empty frames."""
+        self._recalibrate = True
 
     def begin_cast(self, before):
         self._before_input = before
@@ -54,7 +59,6 @@ class BobberMatcher:
         self._blocked = None
         self._absent = 0
         self._region = None
-        self._misses = 0
 
     @staticmethod
     def _bgr(frame):
@@ -85,7 +89,7 @@ class BobberMatcher:
 
         bgr = self._bgr(current)
         hit = None
-        if self.matcher is not None:
+        if self.matcher is not None and not self._recalibrate:
             match = self.matcher.match(bgr, self._region)
             if match.accepted(self.threshold):
                 hit = self._gear(match)
@@ -96,9 +100,9 @@ class BobberMatcher:
                 self.last_size = cal.icon_size_px
                 self.threshold = cal.suggested_threshold()
                 self.matcher = IconMatcher(template_for_size(self.templates, cal.icon_size_px))
+                self._recalibrate = False
                 hit = Gear(cal.x, cal.y, cal.icon_size_px, cal.score)
         if hit is None:
-            self._misses += 1
             self._region = None
             return None
 
@@ -107,7 +111,6 @@ class BobberMatcher:
             if old is not None and max(abs(old.x-hit.x), abs(old.y-hit.y)) <= hit.size:
                 self._blocked = old
                 return None
-        self._misses = 0
         h, w = current.shape[:2]
         self._region = Region.around(hit.x, hit.y, w, h)
         return hit
