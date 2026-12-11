@@ -33,7 +33,6 @@ from splash_references import gear_templates, original_splash_clips
 SAMPLE_RATE = 48000
 CHUNK_SEC = 0.05  # 50 ms audio blocks
 BOBBER_TIMEOUT = 4.0
-RECENT_BITE_SECONDS = 0.8
 MAX_UNCONFIRMED_CASTS = 3
 SETTINGS_FILE = Path(__file__).with_name("settings.json")
 SPLASH_CACHE = Path(__file__).with_name(".splash-clips")
@@ -481,7 +480,10 @@ class Fisher:
                     self._tick(between(c["recast_min"], c["recast_max"]))
                     continue
                 unconfirmed = 0
-            recent_bite = early_bite_at is not None and time.monotonic() - early_bite_at <= RECENT_BITE_SECONDS
+            # A first size scan can take several seconds. Keep a genuine
+            # splash heard during it until confirmation, within this cast's
+            # normal timeout, rather than silently dropping it after 0.8 s.
+            recent_bite = early_bite_at is not None and time.time() - t_cast < c["timeout"]
             if recent_bite:
                 caught, retry = True, False
             else:
@@ -556,17 +558,38 @@ class Fisher:
         return None
 
     def _confirm_bobber(self, matcher, before, read_audio=None):
+        from bobber_vision import CalibrationExpired, SearchInterrupted
+
+        matcher.begin_cast(before)
         deadline = time.monotonic() + BOBBER_TIMEOUT
-        # A session may start while an old bobber is already in the water.
-        # Release its baseline only after seeing it disappear in two frames.
-        previous_gear = matcher.find(before)
-        old_missing = 0
+        # The first upstream scale sweep is separate from the normal retry
+        # window. Reuse its size and threshold on later casts.
+        measure_after = time.monotonic() + (1.5 if matcher.needs_calibration else 0.0)
+        scan_allowance = 20.0
         recent = []
+        audio_errors = []
+
+        def scan_progress(done, best):
+            now = time.monotonic()
+            if self.paused or self.stopping or not game_focused(self.cfg, self.game_pid):
+                raise SearchInterrupted
+            if audio_errors:
+                raise audio_errors[0]
+            if now - scan_start >= scan_allowance:
+                raise CalibrationExpired
+            self.status = f"Measuring bobber size ({done:.0%})..."
+
         while not (self.paused or self.stopping):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
             self.status = f"Checking for bobber ({remaining:.0f}s)..."
+            if time.monotonic() < measure_after:
+                if read_audio is None:
+                    time.sleep(0.05)
+                else:
+                    read_audio()
+                continue
             frame = self._bobber_frame()
             if frame is None:
                 lost_focus = time.monotonic()
@@ -574,20 +597,53 @@ class Fisher:
                     return None
                 deadline += time.monotonic() - lost_focus
                 recent.clear()
-                old_missing = 0
                 continue
             if frame.shape != before.shape:
                 raise RuntimeError("The WoW window changed size during the bobber check. Start again.")
-            found = matcher.find(frame, before)
-            if previous_gear is not None:
-                old_missing = old_missing + 1 if matcher.track(frame, previous_gear) is None else 0
-                if old_missing >= 2:
-                    # This frame records disappearance. A gear returning at the
-                    # same coordinates in a later frame can be a new bobber.
-                    before = frame.copy()
-                    previous_gear = None
-                    recent.clear()
-                    found = None
+            measuring = matcher.needs_calibration
+            scan_start = time.monotonic()
+            audio_stop = threading.Event()
+            audio_thread = None
+
+            def pump_audio():
+                try:
+                    while not (audio_stop.is_set() or self.paused or self.stopping):
+                        read_audio()
+                        # Real audio blocks; also avoid spinning if a backend
+                        # returns immediately while its buffers are empty.
+                        audio_stop.wait(0.001)
+                except Exception as error:
+                    audio_errors.append(error)
+
+            try:
+                if measuring and read_audio is not None:
+                    # A size sweep can hold this thread for seconds. Consume
+                    # audio continuously, with exactly one reader at a time.
+                    audio_thread = threading.Thread(target=pump_audio, daemon=True)
+                    audio_thread.start()
+                try:
+                    found = matcher.find(frame, progress=scan_progress)
+                finally:
+                    audio_stop.set()
+                    if audio_thread is not None:
+                        audio_thread.join(timeout=1.0)
+                        if audio_thread.is_alive():
+                            raise RuntimeError("Audio did not finish during the bobber check. Stop and start again.")
+                if audio_errors:
+                    raise audio_errors[0]
+            except SearchInterrupted:
+                return None
+            except CalibrationExpired:
+                raise RuntimeError("Bobber size scan took more than 20 seconds. Try a smaller game window.")
+            if measuring:
+                # A valid sweep must still get a second, fresh confirmation.
+                spent = time.monotonic() - scan_start
+                deadline += spent
+                scan_allowance -= spent
+                if scan_allowance <= 0:
+                    raise RuntimeError("Bobber size scan took more than 20 seconds. Try a smaller game window.")
+            if self.paused or self.stopping:
+                return None
             if found is not None:
                 if any(hit is not None and abs(found.x - hit.x) + abs(found.y - hit.y) <= found.size
                        for hit in recent):

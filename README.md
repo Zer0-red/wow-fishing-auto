@@ -29,8 +29,8 @@ and the best splash score alongside Pause, Stop, and Settings.
 
 ## Install and start on Windows
 
-The entry script is **`soundcheck.py`**. Keep it with the other Python files
-and the `assets` folder when extracting or updating.
+The entry script is **`soundcheck.py`**. Keep it with the other Python files,
+the `bobber_cv` package, and the `assets` folder when extracting or updating.
 
 Use **Windows 11** and a current Python installation with tkinter.
 Python 3.11 or newer is recommended. Process audio capture requires Windows
@@ -79,9 +79,15 @@ when the game is focused again.
    focused, verifies its executable, and opens an audio stream for that process
    and its child processes.
 2. **Cast and confirm.** It sends the fishing key and looks for a newly visible
-   gold interact gear. Two nearby matches across three frames confirm the cast.
-   If no gear appears within about **4 seconds**, it retries after the configured
-   recast pause. Three unconfirmed attempts stop the session.
+   gold interact gear using the calibrated OpenCV matcher from
+   **wow-fishing-forever**. On the first cast, it waits about **1.5 seconds** for
+   landing, measures the icon's size, and derives its visual match threshold.
+   This first measurement can take several seconds and has a separate **20-second**
+   limit. Two nearby matches across three frames confirm the cast. Later casts
+   reuse the measured size; repeated misses trigger a new measurement.
+   If no gear is confirmed within about **4 seconds**, excluding size-measurement
+   time, it retries after the configured recast pause. Three unconfirmed attempts
+   stop the session.
 3. **Listen for the splash.** It compares the sound's frequency pattern over
    time against the four reference clips. The matcher also accepts quieter
    splash recordings. Audio continues to be processed during the bobber check.
@@ -92,9 +98,16 @@ when the game is focused again.
    it stops with a message so you can check looting. A new bobber can then be
    accepted at the same spot.
 
-The recorder stays open between casts. The visual matcher checks multiple
-icon sizes and uses both shape and colour to tolerate lighting changes.
-Similar sounds or UI shapes can still cause errors.
+The recorder stays open between casts. During a size measurement, a separate
+reader keeps processing audio so a splash is retained until visual confirmation,
+within the configured no-bite timeout. The visual matcher uses the gear's opaque
+pixels, ignores its blended shadow, checks gold colouring, and tracks a small
+area after finding it. Its visual threshold is automatic; **Match threshold** in
+the settings still controls splash audio only.
+
+The initial measurement is slower than a cached lookup. Very small, dim, or
+partly covered gears can still fail, and similar sounds or UI shapes can cause
+errors. A match in a screenshot does not establish reliability in live gameplay.
 
 ## Settings
 
@@ -131,6 +144,7 @@ a duration of at most five seconds. **Use originals** restores the four defaults
 | Time | Recorded session fishing time |
 | Best splash match `0.58 / 0.66` | Best score this cast, followed by the required threshold |
 | Checking for bobber… | Looking for visual confirmation before the normal splash wait |
+| Measuring bobber size… | Automatically finding the gear size and visual threshold; later casts reuse these |
 | Waiting for loot… | Applying the **After a bite** delay |
 | Preparing next cast… | Applying the **Before recasting** delay |
 | Waiting for previous bobber to disappear… | Waiting for the old gear to clear before sending the next cast |
@@ -144,6 +158,8 @@ read your inventory or verify the number of fish collected.
 |---|---|
 | `No module named 'PIL'` | Pillow is missing. Run `py -m pip install -r requirements.txt`, then launch with `py soundcheck.py` from the same PowerShell window |
 | `No module named 'numpy'` or `pynput` | Reinstall requirements using the same Python launcher you use to run the app |
+| `No module named 'cv2'` | Reinstall requirements with `py -m pip install -r requirements.txt` to add OpenCV |
+| Bobber size scan exceeds 20 seconds | Try a smaller game window; the initial full scale scan needs more work than a cached lookup |
 | No gold gear found | Keep the gear visible and unobstructed. Try windowed or borderless mode. **Confirm bobber before waiting** can be disabled for audio-only operation |
 | Previous bobber still visible | Check that the catch was looted and the old bobber disappeared. Keep **After a bite** at 1.2–2.0 s initially |
 | A catch is followed by a rejected cast | A very short loot delay may send the next key before the addon is ready. Restore the default **After a bite** range |
@@ -199,8 +215,13 @@ Other apps playing through the captured output can trigger it.
 
 The Windows WASAPI backend and log-mel fingerprint scorer are adapted from
 [rsamf/wow-fishing-forever](https://github.com/rsamf/wow-fishing-forever/tree/b1b88a35c9d2446806e1c8e2bbce3db85844f1c2/src/wowfish/audio),
-with its MIT licence notices retained in the source. The original splash clips
-and gold gear references are fetched from that pinned upstream version.
+with its MIT licence notices retained in the source. The OpenCV matcher,
+opaque-pixel templates, automatic scale calibration, and threshold calculation
+are adapted from that version's `vision` modules; their MIT notice is retained
+in [`bobber_cv/LICENSE`](bobber_cv/LICENSE). The adapter retains this app's RGB
+capture, two-frame cast confirmation, and old-bobber disappearance checks.
+The original splash clips and gold gear references are fetched from the same
+pinned upstream version.
 
 The frame artwork is included in the `assets` folder. Keep the whole extracted
 project folder together when updating.

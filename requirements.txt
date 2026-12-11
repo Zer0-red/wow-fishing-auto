@@ -2,3 +2,4 @@ numpy
 soundcard>=0.4.3; sys_platform != "win32"
 pynput
 Pillow>=9.3
+opencv-python-headless>=4.8,<5; sys_platform == "win32"
